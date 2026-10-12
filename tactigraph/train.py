@@ -1,7 +1,7 @@
 """Training loop shared by every neural model.
 
 The loop takes ANY ``torch.nn.Module`` plus DataLoaders, so the GNN and the
-GlickFormer baseline train with the same optimizer, early stopping and seeds.
+Maia-2 baseline train with the same optimizer, early stopping and seeds.
 That is what makes the "equally tuned" comparison true.
 
 Planned contents:

@@ -4,6 +4,7 @@ Examples::
 
     uv run python run.py --model gnn --graph g1 --seed 0
     uv run python run.py --model b2 --seed 0
+    uv run python run.py --model b3-scratch --seed 0
 
 Each run writes its predictions to ``results/preds/<run name>.csv`` with
 columns ``puzzle_id, y_pred``; ``tactigraph.evaluate`` scores those files.
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from tactigraph.graphs import GRAPH_VARIANTS
 
-MODEL_CHOICES = ("b1", "b2", "b3", "gnn")
+MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
 PREDS_DIR = Path(__file__).parent / "results" / "preds"
 
 
@@ -32,7 +33,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--model",
         choices=MODEL_CHOICES,
         required=True,
-        help="b1 = training mean, b2 = LightGBM, b3 = GlickFormer, gnn = relational transformer",
+        help=(
+            "b1 = training mean, b2 = LightGBM, b3 = fine-tuned Maia-2 + GRU, "
+            "b3-scratch = the same network trained from scratch, gnn = relational transformer"
+        ),
     )
     parser.add_argument(
         "--graph",

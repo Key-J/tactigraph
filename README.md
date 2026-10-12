@@ -84,8 +84,8 @@ there.
 uv run python run.py --model gnn --graph g1 --seed 0
 ```
 
-`--model` is one of `b1`, `b2`, `b3`, `gnn`; `--graph` is one of `g0`, `g1`,
-`g2`. The entry point only parses its options so far; models get wired in as
+`--model` is one of `b1`, `b2`, `b3`, `b3-scratch`, `gnn`; `--graph` is one of
+`g0`, `g1`, `g2`. The entry point only parses its options so far; models get wired in as
 they land.
 
 ## Layout
@@ -102,8 +102,10 @@ run flows through the modules in this order:
 3. **Models**: `model.py` defines the relational graph transformer and its
    pooling, and `train.py` trains it. The baselines it is compared against are
    in `baselines.py` (B1: the training mean; B2: LightGBM on hand-crafted
-   features) and `glickformer.py` (B3: a transformer over board images, trained
-   with the same loop).
+   features) and `maia.py` (B3: the Maia-2 + GRU network at the core of the
+   2025 contest winner, trained with the same loop). B3 is run twice:
+   fine-tuned from pretrained weights as the state-of-the-art reference, and
+   from scratch as a like-for-like non-graph comparison.
 4. **Evaluation** (`evaluate.py`): every model writes its predictions to a CSV
    under `results/preds/`, and the metrics are computed from those files alone.
 
@@ -117,7 +119,7 @@ tactigraph/
 │   ├── model.py        # GNN layers + pooling
 │   ├── train.py        # training loop (any model + DataLoader)
 │   ├── baselines.py    # B1 (training mean), B2 (features + LightGBM)
-│   ├── glickformer.py  # B3 (board planes + transformer)
+│   ├── maia.py         # B3 (Maia-2 + GRU, fine-tuned and from scratch)
 │   └── evaluate.py     # metrics from prediction CSVs only
 ├── run.py             # entry point for every experiment
 ├── notebooks/         # local scratch notebooks, not committed
@@ -147,8 +149,8 @@ go in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
    `results/preds/g1_seed0.csv`). `evaluate.py` reads only these files, so all
    methods are scored identically.
 3. **One training loop.** The loop in `train.py` takes any `nn.Module` plus a
-   DataLoader, so GlickFormer trains with the same optimizer, early stopping
-   and seeds as the GNN.
+   DataLoader, so the Maia-2 baseline trains with the same optimizer, early
+   stopping and seeds as the GNN.
 
 ## Code rules
 
