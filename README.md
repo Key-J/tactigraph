@@ -1,2 +1,159 @@
-# tactigraph
-CS224W Course Project
+# TactiGraph
+
+**Predicting chess puzzle difficulty with graph-of-graphs neural networks.**
+Stanford CS224W (Machine Learning with Graphs) course project, Autumn 2026, by
+Yikun Wang, Yuchen Wang and Xinyu Li.
+
+A generated chess puzzle has no reliable difficulty rating until people have
+attempted it. TactiGraph predicts a Lichess puzzle's Glicko-2 rating from the
+position and its known solution alone, with no attempt data. Each puzzle becomes
+one heterogeneous PyG graph: pieces are nodes, `attacks` / `defends` / `x-ray`
+edges connect them inside a position, and `identity` / `move` edges link the
+copies of a piece across the positions of the solution line and of tempting
+wrong moves. A relational graph transformer with gated pooling regresses the
+rating.
+
+- Blog post: _coming soon_
+- Colab: _coming soon_ (`final.ipynb`)
+
+## Setup
+
+The project uses [uv](https://docs.astral.sh/uv/), which installs Python and
+every pinned dependency for you.
+
+1. Install uv (once):
+
+   ```bash
+   # macOS / Linux
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+2. From the repo root:
+
+   ```bash
+   uv sync
+   ```
+
+   This installs Python 3.13, creates `.venv/`, installs the pinned versions
+   from `uv.lock`, and installs `tactigraph/` as an editable package. Run things
+   with `uv run ...`, or activate `.venv`.
+
+3. Check that the package imports:
+
+   ```bash
+   uv run python -c "from tactigraph.graphs import make_dummy_graph; print(make_dummy_graph(seed=0))"
+   ```
+
+4. On a machine with an NVIDIA GPU, check that torch sees it:
+
+   ```bash
+   uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.cuda.get_arch_list())"
+   ```
+
+   An RTX 50-series card needs `sm_120` in the printed list.
+
+To add a package, run `uv add <pkg>` and commit both `pyproject.toml` and
+`uv.lock`.
+
+**Platform notes**
+
+- Linux and Windows get the CUDA 12.8 build of torch, which also runs on CPU
+  when there is no NVIDIA GPU. macOS (Apple Silicon) gets the standard build.
+- Intel Macs cannot install current torch; use Colab or a VM.
+- On macOS, LightGBM needs `brew install libomp`.
+- PyG's GPU support on Apple's MPS is incomplete: develop on CPU with the
+  5k-puzzle pilot and do real runs on a VM.
+
+**Colab.** Versions are pinned to Colab's default runtime (as of 2026-10-12),
+so a notebook only needs the two packages Colab lacks. Never reinstall torch
+there.
+
+```python
+!pip install -q torch_geometric==2.8.1 chess==1.11.2
+```
+
+## Running experiments
+
+```bash
+uv run python run.py --model gnn --graph g1 --seed 0
+```
+
+`--model` is one of `b1`, `b2`, `b3`, `gnn`; `--graph` is one of `g0`, `g1`,
+`g2`. The entry point only parses its options so far; models get wired in as
+they land.
+
+## Layout and ownership
+
+All shared code lives in `tactigraph/`, one owner per file.
+
+| Role | Area | Files |
+| --- | --- | --- |
+| **A** | Data and evaluation | `data.py`, `baselines.py`, `evaluate.py`, `glickformer.py` (after the milestone), `final.ipynb` |
+| **B** | Graph construction | `graphs.py` |
+| **C** | Model and training | `model.py`, `train.py` |
+
+```
+tactigraph/
+├── pyproject.toml     # uv project with pinned versions
+├── uv.lock            # committed lockfile
+├── tactigraph/
+│   ├── data.py         # A: download, RD filter, splits
+│   ├── graphs.py       # B: puzzle -> HeteroData (G0/G1/G2)
+│   ├── model.py        # C: GNN layers + pooling
+│   ├── train.py        # C: training loop (any model + DataLoader)
+│   ├── baselines.py    # A: B1 (training mean), B2 (features + LightGBM)
+│   ├── glickformer.py  # A: B3 (board planes + transformer)
+│   └── evaluate.py     # A: metrics from prediction CSVs only
+├── run.py             # entry point
+├── notebooks/         # personal scratch notebooks (import from tactigraph/)
+├── results/           # metric CSVs, prediction CSVs, figures
+└── final.ipynb        # the Colab, assembled near the end
+```
+
+`.venv/`, `data/`, `cache/` and `checkpoints/` are gitignored. Large files go
+in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
+
+## Day-one agreements
+
+1. **One graph interface.** `graphs.py` exposes
+   `puzzle_to_graph(row, variant) -> HeteroData`. Until it is implemented,
+   `make_dummy_graph()` returns a random graph with the same node types, edge
+   types and feature sizes, so the model can be built without waiting. The
+   schema is documented at the top of `graphs.py`; read sizes from its
+   constants (`NODE_DIM`, `EDGE_DIMS`, `EDGE_TYPES`) rather than hard-coding
+   them.
+2. **One prediction format.** Every model, baselines included, writes a CSV
+   with columns `puzzle_id, y_pred`, one file per run, named by run (e.g.
+   `results/preds/g1_seed0.csv`). `evaluate.py` reads only these files, so all
+   methods are scored identically.
+3. **One training loop.** The loop in `train.py` takes any `nn.Module` plus a
+   DataLoader, so GlickFormer trains with the same optimizer, early stopping
+   and seeds as the GNN.
+
+## Code rules
+
+The final Colab is assembled by pasting each module into a notebook cell, so:
+
+- Every class and function has a docstring.
+- Library files only define functions and classes; anything that runs goes in
+  `run.py` or a notebook. Don't rely on `if __name__ == "__main__":` in library
+  files (in a notebook `__name__` is `"__main__"`, so that code would run).
+- Top-level names are unique across modules (in a notebook a later definition
+  silently overwrites an earlier one).
+- Use `device = "cuda" if torch.cuda.is_available() else "cpu"`, and load
+  checkpoints with `torch.load(path, map_location="cpu")`.
+- Scratch notebooks import the shared code
+  (`from tactigraph.graphs import puzzle_to_graph`) instead of keeping private
+  copies.
+
+Workflow: pull often and commit small; open a PR when editing someone else's
+file.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

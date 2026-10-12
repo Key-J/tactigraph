@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# TactiGraph: downloaded data, graph caches and checkpoints live in a shared
+# bucket or Drive folder, never in git
+data/
+cache/
+checkpoints/
