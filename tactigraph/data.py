@@ -1,4 +1,4 @@
-"""Dataset download, filtering and splits (owner: A).
+"""Dataset download, filtering and splits.
 
 Planned contents:
 

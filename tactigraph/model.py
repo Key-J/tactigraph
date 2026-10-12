@@ -1,4 +1,4 @@
-"""GNN layers and pooling (owner: C).
+"""GNN layers and pooling.
 
 Planned contents:
 

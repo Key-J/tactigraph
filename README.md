@@ -15,6 +15,7 @@ rating.
 
 - Blog post: _coming soon_
 - Colab: _coming soon_ (`final.ipynb`)
+- Where we are: [PROGRESS.md](PROGRESS.md)
 
 ## Setup
 
@@ -87,31 +88,41 @@ uv run python run.py --model gnn --graph g1 --seed 0
 `g2`. The entry point only parses its options so far; models get wired in as
 they land.
 
-## Layout and ownership
+## Layout
 
-All shared code lives in `tactigraph/`, one owner per file.
+All shared code lives in the `tactigraph/` package, and `run.py` drives it. A
+run flows through the modules in this order:
 
-| Role | Area | Files |
-| --- | --- | --- |
-| **A** | Data and evaluation | `data.py`, `baselines.py`, `evaluate.py`, `glickformer.py` (after the milestone), `final.ipynb` |
-| **B** | Graph construction | `graphs.py` |
-| **C** | Model and training | `model.py`, `train.py` |
+1. **Data** (`data.py`): download the Lichess puzzles at a pinned revision,
+   keep the ones with settled ratings, and assign each puzzle to the train,
+   validation or test split.
+2. **Graphs** (`graphs.py`): turn each puzzle into one PyG `HeteroData` graph.
+   The variants differ in how much of the puzzle they include: G0 is the setup
+   move only, G1 adds the solution line, G2 adds tempting wrong moves.
+3. **Models**: `model.py` defines the relational graph transformer and its
+   pooling, and `train.py` trains it. The baselines it is compared against are
+   in `baselines.py` (B1: the training mean; B2: LightGBM on hand-crafted
+   features) and `glickformer.py` (B3: a transformer over board images, trained
+   with the same loop).
+4. **Evaluation** (`evaluate.py`): every model writes its predictions to a CSV
+   under `results/preds/`, and the metrics are computed from those files alone.
 
 ```
 tactigraph/
 ├── pyproject.toml     # uv project with pinned versions
 ├── uv.lock            # committed lockfile
 ├── tactigraph/
-│   ├── data.py         # A: download, RD filter, splits
-│   ├── graphs.py       # B: puzzle -> HeteroData (G0/G1/G2)
-│   ├── model.py        # C: GNN layers + pooling
-│   ├── train.py        # C: training loop (any model + DataLoader)
-│   ├── baselines.py    # A: B1 (training mean), B2 (features + LightGBM)
-│   ├── glickformer.py  # A: B3 (board planes + transformer)
-│   └── evaluate.py     # A: metrics from prediction CSVs only
-├── run.py             # entry point
+│   ├── data.py         # download, rating-deviation filter, splits
+│   ├── graphs.py       # puzzle -> HeteroData (G0/G1/G2)
+│   ├── model.py        # GNN layers + pooling
+│   ├── train.py        # training loop (any model + DataLoader)
+│   ├── baselines.py    # B1 (training mean), B2 (features + LightGBM)
+│   ├── glickformer.py  # B3 (board planes + transformer)
+│   └── evaluate.py     # metrics from prediction CSVs only
+├── run.py             # entry point for every experiment
 ├── notebooks/         # personal scratch notebooks (import from tactigraph/)
 ├── results/           # metric CSVs, prediction CSVs, figures
+├── PROGRESS.md        # progress log
 └── final.ipynb        # the Colab, assembled near the end
 ```
 
@@ -151,8 +162,8 @@ The final Colab is assembled by pasting each module into a notebook cell, so:
   (`from tactigraph.graphs import puzzle_to_graph`) instead of keeping private
   copies.
 
-Workflow: pull often and commit small; open a PR when editing someone else's
-file.
+Workflow: pull often and commit small. When something lands that the rest of
+the team should know about, add an entry to [PROGRESS.md](PROGRESS.md).
 
 ## License
 

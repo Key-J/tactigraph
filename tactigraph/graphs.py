@@ -1,4 +1,4 @@
-"""Puzzle -> PyG ``HeteroData`` graph construction (owner: B).
+"""Puzzle -> PyG ``HeteroData`` graph construction.
 
 Each puzzle becomes ONE heterogeneous graph holding every position it involves
 (a "graph of graphs"): the setup transition s_-1 -> s_0, the solution line up

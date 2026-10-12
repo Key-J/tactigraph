@@ -1,4 +1,4 @@
-"""Baseline B3: GlickFormer, retrained on our splits (owner: A, after the milestone).
+"""Baseline B3: GlickFormer, retrained on our splits (planned for after the milestone).
 
 GlickFormer (Milosz & Kapusta 2024, arXiv:2410.11078) is a transformer over up
 to 5 boards along the solution.

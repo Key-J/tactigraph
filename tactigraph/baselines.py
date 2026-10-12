@@ -1,4 +1,4 @@
-"""Non-neural baselines B1 and B2 (owner: A).
+"""Non-neural baselines B1 and B2.
 
 Planned contents:
 

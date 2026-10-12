@@ -1,4 +1,4 @@
-"""Metrics computed from prediction CSVs only (owner: A).
+"""Metrics computed from prediction CSVs only.
 
 Every model, baselines included, writes its predictions as a CSV with columns
 ``puzzle_id, y_pred``, one file per run (e.g. ``results/preds/g1_seed0.csv``).

@@ -1,4 +1,4 @@
-"""Training loop shared by every neural model (owner: C).
+"""Training loop shared by every neural model.
 
 The loop takes ANY ``torch.nn.Module`` plus DataLoaders, so the GNN and the
 GlickFormer baseline train with the same optimizer, early stopping and seeds.
