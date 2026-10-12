@@ -120,14 +120,18 @@ tactigraph/
 │   ├── glickformer.py  # B3 (board planes + transformer)
 │   └── evaluate.py     # metrics from prediction CSVs only
 ├── run.py             # entry point for every experiment
-├── notebooks/         # personal scratch notebooks (import from tactigraph/)
+├── notebooks/         # local scratch notebooks, not committed
 ├── results/           # metric CSVs, prediction CSVs, figures
 ├── PROGRESS.md        # progress log
 └── final.ipynb        # the Colab, assembled near the end
 ```
 
-`.venv/`, `data/`, `cache/` and `checkpoints/` are gitignored. Large files go
-in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
+`notebooks/` is a scratch pad: everything in it is gitignored, so experiment
+there freely. Anything worth sharing goes into the package as code or into
+`results/` as a figure or table.
+
+`.venv/`, `data/`, `cache/` and `checkpoints/` are gitignored too. Large files
+go in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
 
 ## Day-one agreements
 

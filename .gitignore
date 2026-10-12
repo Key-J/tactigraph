@@ -224,3 +224,7 @@ __marimo__/
 data/
 cache/
 checkpoints/
+
+# Scratch notebooks stay local; only the folder itself is tracked
+notebooks/*
+!notebooks/.gitkeep

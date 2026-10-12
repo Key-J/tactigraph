@@ -37,7 +37,10 @@ and H2 (pilot-gated), error analysis, blog post, final Colab.
   cleanly, CUDA is available, and a batch of dummy graphs runs forward and
   backward through a `HeteroConv` of `TransformerConv` layers on the GPU.
   macOS and native Windows are untested so far.
-- Reorganized the README around a layout section and started this log.
+- Reorganized the README around a layout section and started this log
+  (`4e8e95e`).
+- Made `notebooks/` a local scratch pad: its contents are gitignored, so
+  scratch notebooks are never committed.
 
 Things to know from the setup:
 
