@@ -2,7 +2,7 @@
 
 Maia-2 (Tang et al., NeurIPS 2024) is a 23.3M-parameter model of human chess
 moves. Björkqvist's winning entry in the FedCSIS 2025 puzzle-difficulty
-challenge fine-tunes it and pools its per-position embeddings with a
+challenge fine-tunes it and reads the positions of a puzzle with a
 bidirectional GRU. We keep that core and leave out his engine features,
 hand-crafted features and ensemble.
 
@@ -18,13 +18,26 @@ The network is run two ways on our splits, each tuned as much as the GNN:
 Planned contents:
 
 * Board encoding for up to five positions along the solution (Maia-2's 18
-  input planes).
-* The model: Maia-2 backbone -> one 1024-dimensional embedding per position
-  -> 2-layer bidirectional GRU (hidden size 512) -> linear head predicting the
-  standardized rating. The GRU and head add about 9.5M parameters.
+  input planes). The skill inputs of Maia-2 are set to a constant, because the
+  solver is unknown.
+* The per-position input to the GRU, three parts concatenated as in the paper:
+
+  1. Maia-2's 1024-dimensional position embedding.
+  2. The cross-entropy losses of Maia-2's move head and auxiliary head against
+     the known solution move: how surprised a model of human play is by the
+     correct move.
+  3. An embedding of the solution move, from a 2-layer MLP.
+
+* The model: those inputs -> 2-layer bidirectional GRU (hidden size 512) ->
+  linear head predicting the standardized rating. The GRU and head add roughly
+  10M parameters.
 
 It trains through the shared loop in ``tactigraph.train`` and writes the same
-prediction CSV as every other model.
+prediction CSV as every other model. Two training details of the paper are not
+part of that loop and are left to decide when implementing: a small extra
+cross-entropy term that keeps Maia-2's move and auxiliary predictions from
+drifting, and weighting each puzzle's loss by the inverse of its rating
+deviation.
 
 Using the ``maia2`` package (0.11.0, MIT license):
 
