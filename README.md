@@ -78,6 +78,39 @@ there.
 !pip install -q torch_geometric==2.8.1 chess==1.11.2
 ```
 
+## Data
+
+```bash
+uv run python run.py --data
+```
+
+The first run downloads the Lichess puzzle database from Hugging Face at two
+pinned commits (about 1.4 GB, into the gitignored `data/` folder), assigns
+every puzzle to a split and caches the result. That takes a few minutes; later
+runs reuse the files. It prints the size of each split and writes
+`results/data_split_sizes.csv` and `results/data_rating_histograms.png`.
+
+In code:
+
+```python
+from tactigraph.data import load_puzzles, select_puzzles
+
+puzzles = load_puzzles()                             # all 6.1M puzzles, with a `split` column
+train = select_puzzles(puzzles, "train", n=100_000)  # filtered and shuffled
+pilot = select_puzzles(puzzles, "train", n=5_000)    # the first 5k of the same sample
+val = select_puzzles(puzzles, "val")
+```
+
+The splits are `test_new` (the primary test set: puzzles added since September
+2025) and `train`, `val` and `test_indist` (the older puzzles, split 80/10/10).
+Everyone gets the same splits, because they come from a hash and not from a
+random seed. Filters such as the rating-deviation limit are applied afterwards
+by `select_puzzles`, so changing a filter can remove puzzles but never moves
+one between splits. The top of `tactigraph/data.py` explains the details.
+
+**The splits are provisional** until the team has fixed the filters; see
+[PROGRESS.md](PROGRESS.md).
+
 ## Running experiments
 
 ```bash
@@ -85,8 +118,8 @@ uv run python run.py --model gnn --graph g1 --seed 0
 ```
 
 `--model` is one of `b1`, `b2`, `b3`, `b3-scratch`, `gnn`; `--graph` is one of
-`g0`, `g1`, `g2`. The entry point only parses its options so far; models get wired in as
-they land.
+`g0`, `g1`, `g2`. Apart from `--data`, the entry point only parses its options
+so far; models get wired in as they land.
 
 ## Layout
 
@@ -114,14 +147,14 @@ tactigraph/
 ├── pyproject.toml     # uv project with pinned versions
 ├── uv.lock            # committed lockfile
 ├── tactigraph/
-│   ├── data.py         # download, rating-deviation filter, splits
+│   ├── data.py         # download, splits, rating-deviation filter, samples
 │   ├── graphs.py       # puzzle -> HeteroData (G0/G1/G2)
 │   ├── model.py        # GNN layers + pooling
 │   ├── train.py        # training loop (any model + DataLoader)
 │   ├── baselines.py    # B1 (training mean), B2 (features + LightGBM)
 │   ├── maia.py         # B3 (Maia-2 + GRU, fine-tuned and from scratch)
 │   └── evaluate.py     # metrics from prediction CSVs only
-├── run.py             # entry point for every experiment
+├── run.py             # entry point: data preparation and every experiment
 ├── notebooks/         # local scratch notebooks, not committed
 ├── results/           # metric CSVs, prediction CSVs, figures
 ├── PROGRESS.md        # progress log

@@ -10,7 +10,8 @@ when there is one.
 Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 
 - [x] Repo, pinned environment and module skeleton
-- [ ] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
+- [x] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
+  (splits are provisional until the filters are final)
 - [ ] Graphs: `puzzle_to_graph` for G0 and G1
 - [ ] 5k-puzzle pilot (graph sizes and speed)
 - [ ] Baselines B1 (training mean) and B2 (LightGBM)
@@ -22,6 +23,75 @@ post, final Colab. Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-10-12: data pipeline and provisional splits
+
+- **What landed.** `tactigraph/data.py` downloads the puzzles at two pinned
+  Hugging Face commits, assigns every puzzle to a split, and applies the
+  filters. `uv run python run.py --data` runs it (about 1.4 GB of downloads
+  and a few minutes, once) and writes `results/data_split_sizes.csv` and
+  `results/data_rating_histograms.png`. The README shows how to use it from
+  code.
+- **Split sizes** with the proposal's filter (rating deviation ≤ 80):
+
+  | split | all puzzles | kept by the filter | mean rating (s.d.) of kept |
+  |---|---|---|---|
+  | `train` | 4,238,514 | 2,405,169 | 1548 (395) |
+  | `val` | 530,626 | 301,189 | 1548 (395) |
+  | `test_indist` (in-distribution test) | 529,695 | 301,045 | 1547 (395) |
+  | `test_new` (primary test) | 791,075 | 509,595 | 1450 (437) |
+  | `excluded` | 11,050 | 5,857 | |
+
+- **The splits are provisional.** Please don't build shared caches or report
+  numbers on them until the open decisions below are settled. Changing a filter
+  later is safe by design: splits are assigned first, from a hash of the game
+  ID, and filters only remove puzzles afterwards. The 100k training set is a
+  sample; larger ones contain it (`select_puzzles(puzzles, "train", n=...)`).
+- **What the data showed.**
+  - **Every puzzle comes from a different game** (6,100,960 puzzles, 6,100,960
+    game IDs). Splitting by game ID is therefore the same as splitting at
+    random, and does not prevent leaks by itself.
+  - **The same puzzle does occur several times.** 47,134 puzzles (17,594 sets,
+    the largest of 61) share the position after the setup move and the
+    solution with another puzzle, mostly endgames and opening positions. The
+    pipeline keeps each set in one split. Older puzzles that duplicate a new
+    one are dropped (the `excluded` row), so the primary test set cannot leak
+    into training.
+  - **The filter keeps 58% of the puzzles and removes the extremes.** It keeps
+    1% of the puzzles rated below 600, 1% of those rated 2600 to 2800, and 2 of
+    the 18,875 rated above 2800. Kept ratings run from 423 to 2811, with a
+    standard deviation of 395 among the older puzzles; unfiltered ratings run
+    from 399 to 3322 with a standard deviation of 548. A model that always
+    predicts the training mean therefore scores an RMSE of about 395 on the
+    in-distribution test set, not 550.
+  - **The threshold sits on a steep part of the distribution.** Rating
+    deviations bunch between 74 and 80 (the median is 79). Lowering the
+    threshold from 80 to 79 removes 251k puzzles; raising it to 81 adds 201k.
+  - **New puzzles are rated about 100 points lower** than older ones and are
+    more spread out (right panel of the histogram figure). The primary test
+    set is a real distribution shift.
+  - **Label noise.** Among kept puzzles the RMS rating deviation is 77. For
+    the 2.82M puzzles settled in both snapshots, ratings moved by 67 points
+    RMS in a year. The 6,662 pairs of identical kept puzzles differ by 130
+    points RMS, which corresponds to noise of about 92 points in each rating.
+    That figure comes mostly from endgames and opening positions, so it may
+    not hold for typical puzzles.
+- **Open decisions.**
+  - The filters: the rating-deviation threshold, and whether to add a
+    play-count filter (`select_puzzles` takes `max_rd` and `min_plays`).
+  - Which Hugging Face commit "the September 2025 snapshot" means. The code
+    uses the upload of 4 September 2025 (`c9eca7483e39`), the only one that
+    month.
+  - How much of the validation and test sets to use. With 100k training
+    puzzles they are 3 to 5 times larger than the training set, and every
+    evaluated puzzle needs a graph.
+- **Good to know.**
+  - `GameId` holds more than the game ID, e.g. `787zsVup/black#48`; the game
+    ID is its first 8 characters.
+  - The cached split table (`data/splits/`) is 108 MB, over GitHub's file
+    limit. The released version will need to be slimmer.
+  - The table uses pandas' pyarrow dtypes to fit six million rows in about
+    1.3 GB. Use `.to_numpy()` for arrays and `.tolist()` on `Themes`.
 
 ### 2026-10-12: baseline B3 is now Maia-2
 
