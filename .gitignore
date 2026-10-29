@@ -229,6 +229,8 @@ checkpoints/
 # folder itself is tracked
 scratch/*
 !scratch/.gitkeep
+# notebooks/ is the old name of scratch/; keep leftover local files out of git
+notebooks/
 
 # The milestone report lives in its own Overleaf project, cloned here through
 # Overleaf's Git bridge; it never enters this repo, which goes public
