@@ -44,9 +44,7 @@ Using the ``maia2`` package (0.11.0, MIT license):
 * It declares ``torch<2.9`` and Python ``<3.13``, so a plain ``uv add maia2``
   fails, although the package runs correctly under our pins. Add it together
   with ``override-dependencies = ["torch==2.11.0"]`` under ``[tool.uv]`` in
-  ``pyproject.toml``. In Colab it needs
-  ``pip install --no-deps --ignore-requires-python maia2==0.11.0`` plus its
-  small dependencies ``einops``, ``gdown`` and ``pyzstd``.
+  ``pyproject.toml``.
 * ``maia2.model.from_pretrained`` downloads a 280 MB weights file from Google
   Drive.
 * Maia-2 was not trained on the first 10 plies of a game, so its outputs on

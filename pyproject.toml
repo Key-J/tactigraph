@@ -3,8 +3,9 @@ name = "tactigraph"
 version = "0.1.0"
 description = "Predicting chess puzzle difficulty with graph-of-graphs GNNs (CS224W project)"
 readme = "README.md"
-requires-python = ">=3.13,<3.14"  # same Python as Colab
-# Pinned to Colab's runtime as of 2026-10-12, so local runs match the final notebook.
+requires-python = ">=3.13,<3.14"
+# Exact versions, so every machine runs the same code (taken from Colab's
+# default runtime on 2026-10-12).
 dependencies = [
     "torch==2.11.0",
     "torch-geometric==2.8.1",
@@ -20,7 +21,7 @@ dependencies = [
     "tqdm==4.67.3",
 ]
 
-# Local-only tools; `uv sync` installs these by default. Colab already has them.
+# Notebook tools for local scratch work; `uv sync` installs these by default.
 [dependency-groups]
 dev = ["ipykernel", "jupyterlab"]
 

@@ -19,10 +19,29 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 
 After the milestone: B3 (Maia-2 + GRU, fine-tuned and from scratch), H1 (G1
 without rule edges), G2 branches and H2 (pilot-gated), error analysis, blog
-post, final Colab. Stretch: further graph ablations, then a GlickFormer
+post, and the reproduction steps in the README (there is no final Colab; see
+the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-10-28: no final Colab; the repo is the code deliverable
+
+- **Decision.** Ed confirms that the final submission can be a
+  well-documented GitHub repo with clear instructions on how to run it,
+  instead of a Colab. We're dropping the Colab; the blog post will link to
+  this repo.
+- **What changed.**
+  - The README has a "Reproducing the results" section: one row per step,
+    with its `run.py` command, what it writes and its status. Fill in your
+    row when a step lands.
+  - The code rules that only served pasting modules into a notebook are gone
+    (unique top-level names across modules, avoiding
+    `if __name__ == "__main__":`). Docstrings on every module, class and
+    function stay, since readers now learn the code from the repo itself.
+  - `notebooks/` is renamed `scratch/`, since it is everyone's personal
+    scratch space for notebooks, scripts and drafts; nothing in it is ever
+    committed. Move any local files you had in `notebooks/` over.
 
 ### 2026-10-28: the report lives on Overleaf, optionally cloned into `writeup/`
 

@@ -75,10 +75,7 @@ LABEL_REVISION = "bde6256fd0fb3613fbf209c507ba61e21c329ec7"
 # A puzzle is "new" if it is absent from this commit (uploaded 4 September 2025).
 OLD_REVISION = "c9eca7483e395ecc93e5cceb8eb1552e7f5d6543"
 
-try:
-    DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # <repo>/data
-except NameError:  # pasted into a notebook, where __file__ does not exist
-    DATA_DIR = Path("data")
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"  # <repo>/data
 
 # Filters, applied by select_puzzles after the splits are assigned.
 MAX_RATING_DEVIATION = 80  # keep puzzles whose rating deviation is at most this
@@ -187,9 +184,7 @@ def duplicate_keys(fens, moves, processes: int = 1) -> list:
     Args:
         fens: List of FEN strings.
         moves: List of move strings, aligned with ``fens``.
-        processes: Number of worker processes; 1 runs in this process. Keep it
-            at 1 in a notebook on macOS or Windows, where worker processes
-            cannot see functions defined in notebook cells.
+        processes: Number of worker processes; 1 runs in this process.
 
     Returns:
         List with one key per puzzle.

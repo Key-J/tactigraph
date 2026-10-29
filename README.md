@@ -14,7 +14,7 @@ wrong moves. A relational graph transformer with gated pooling regresses the
 rating.
 
 - Blog post: _coming soon_
-- Colab: _coming soon_ (`final.ipynb`)
+- How to reproduce our results: [below](#reproducing-the-results)
 - Where we are: [PROGRESS.md](PROGRESS.md)
 
 ## Setup
@@ -65,30 +65,35 @@ To add a package, run `uv add <pkg>` and commit both `pyproject.toml` and
 
 - Linux and Windows get the CUDA 12.8 build of torch, which also runs on CPU
   when there is no NVIDIA GPU. macOS (Apple Silicon) gets the standard build.
-- Intel Macs cannot install current torch; use Colab or a VM.
+- Intel Macs cannot install current torch; use a Linux machine or VM.
 - On macOS, LightGBM needs `brew install libomp`.
 - PyG's GPU support on Apple's MPS is incomplete: develop on CPU with the
   5k-puzzle pilot and do real runs on a VM.
 
-**Colab.** Versions are pinned to Colab's default runtime (as of 2026-10-12),
-so a notebook only needs the two packages Colab lacks. Never reinstall torch
-there.
+## Reproducing the results
 
-```python
-!pip install -q torch_geometric==2.8.1 chess==1.11.2
-```
+Every result in the blog post comes from a `run.py` command. The steps, in
+order (rows fill in as the project progresses):
 
-## Data
+| Step | Command | Writes | Status |
+|---|---|---|---|
+| 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
+| 2. Graphs and pilot | _to be added_ | | not implemented yet |
+| 3. Baselines B1, B2 | `uv run python run.py --model b1 --seed 0` (likewise `b2`) | `results/preds/b1_seed0.csv` | not implemented yet |
+| 4. GNN | `uv run python run.py --model gnn --graph g1 --seed 0` | `results/preds/g1_seed0.csv` | not implemented yet |
+| 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
+| 6. Metrics, tables, figures | _to be added_ | `results/` | not implemented yet |
 
-```bash
-uv run python run.py --data
-```
+Hardware, run times and the exact list of runs behind each table will be added
+here as the experiments land.
 
-The first run downloads the Lichess puzzle database from Hugging Face at two
-pinned commits (about 1.4 GB, into the gitignored `data/` folder), assigns
-every puzzle to a split and caches the result. That takes a few minutes; later
-runs reuse the files. It prints the size of each split and writes
-`results/data_split_sizes.csv` and `results/data_rating_histograms.png`.
+### Data
+
+The first run of step 1 downloads the Lichess puzzle database from Hugging
+Face at two pinned commits (about 1.4 GB, into the gitignored `data/` folder),
+assigns every puzzle to a split and caches the result. That takes a few
+minutes; later runs reuse the files. It prints the size of each split and
+writes `results/data_split_sizes.csv` and `results/data_rating_histograms.png`.
 
 In code:
 
@@ -111,15 +116,17 @@ one between splits. The top of `tactigraph/data.py` explains the details.
 **The splits are provisional** until the team has fixed the filters; see
 [PROGRESS.md](PROGRESS.md).
 
-## Running experiments
+### Models
 
 ```bash
 uv run python run.py --model gnn --graph g1 --seed 0
 ```
 
 `--model` is one of `b1`, `b2`, `b3`, `b3-scratch`, `gnn`; `--graph` is one of
-`g0`, `g1`, `g2`. Apart from `--data`, the entry point only parses its options
-so far; models get wired in as they land.
+`g0`, `g1`, `g2`. Each run writes its predictions to
+`results/preds/<run name>.csv` (columns `puzzle_id, y_pred`), and the
+evaluation step scores those files. Apart from `--data`, the entry point only
+parses its options so far; models get wired in as they land.
 
 ## Layout
 
@@ -155,15 +162,14 @@ tactigraph/
 │   ├── maia.py         # B3 (Maia-2 + GRU, fine-tuned and from scratch)
 │   └── evaluate.py     # metrics from prediction CSVs only
 ├── run.py             # entry point: data preparation and every experiment
-├── notebooks/         # local scratch notebooks, not committed
 ├── results/           # metric CSVs, prediction CSVs, figures
-├── PROGRESS.md        # progress log
-└── final.ipynb        # the Colab, assembled near the end
+├── scratch/           # personal scratch space, never committed
+└── PROGRESS.md        # progress log
 ```
 
-`notebooks/` is a scratch pad: everything in it is gitignored, so experiment
-there freely. Anything worth sharing goes into the package as code or into
-`results/` as a figure or table.
+`scratch/` is a personal scratch space for notebooks, scripts and drafts:
+everything in it is gitignored, so experiment there freely. Anything worth
+sharing goes into the package as code or into `results/` as a figure or table.
 
 `.venv/`, `data/`, `cache/` and `checkpoints/` are gitignored too. Large files
 go in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
@@ -187,17 +193,20 @@ go in the shared bucket or Drive folder; GitHub rejects files over 100 MB.
 
 ## Code rules
 
-The final Colab is assembled by pasting each module into a notebook cell, so:
+This repository is the project's code deliverable: readers should be able to
+understand the code from its documentation and rerun every result from this
+README. So:
 
-- Every class and function has a docstring.
-- Library files only define functions and classes; anything that runs goes in
-  `run.py` or a notebook. Don't rely on `if __name__ == "__main__":` in library
-  files (in a notebook `__name__` is `"__main__"`, so that code would run).
-- Top-level names are unique across modules (in a notebook a later definition
-  silently overwrites an earlier one).
+- Every module starts with a docstring saying what it does, and every class
+  and function has a docstring (arguments, return value, and anything
+  non-obvious).
+- Modules in `tactigraph/` only define functions, classes and constants.
+  Anything that runs (downloads, training, evaluation) is started from
+  `run.py`, and each step is listed under
+  [Reproducing the results](#reproducing-the-results).
 - Use `device = "cuda" if torch.cuda.is_available() else "cpu"`, and load
   checkpoints with `torch.load(path, map_location="cpu")`.
-- Scratch notebooks import the shared code
+- Scratch work imports the shared code
   (`from tactigraph.graphs import puzzle_to_graph`) instead of keeping private
   copies.
 
