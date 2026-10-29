@@ -228,3 +228,7 @@ checkpoints/
 # Scratch notebooks stay local; only the folder itself is tracked
 notebooks/*
 !notebooks/.gitkeep
+
+# The milestone report lives in its own Overleaf project, cloned here through
+# Overleaf's Git bridge; it never enters this repo, which goes public
+writeup/

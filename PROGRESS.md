@@ -24,6 +24,27 @@ baseline.
 
 ## Log
 
+### 2026-10-28: the report lives on Overleaf, optionally cloned into `writeup/`
+
+- **Where to write.** The milestone report (and the proposal) stay in the
+  team's Overleaf project. Editing in the browser works exactly as before.
+- **Working on it next to the code (optional).** The repo ignores `writeup/`,
+  so you can clone the Overleaf project there and edit or preview it locally
+  without it ever entering this repo, which goes public at the end:
+  1. In Overleaf, open Account Settings → Git integration and generate your
+     own token. Tokens are personal; don't share them.
+  2. From the repo root, run the clone command shown under the project's
+     Overleaf menu → Git, with `writeup` as the target folder. Git asks for a
+     username (`git`) and a password (your token).
+  3. Pull before you edit, since others may be editing in Overleaf, and push
+     when done. Don't push LaTeX build files (`.aux`, `.log`, `.fls`,
+     `.fdb_latexmk`, `.synctex.gz`, `.out`, the compiled PDF): list them in
+     `writeup/.git/info/exclude`.
+- **Figures.** Overleaf only sees files inside its project, so copy figures
+  from `results/` into the Overleaf project rather than linking to them.
+- **Local preview** needs a TeX install (e.g. TinyTeX) and, in VS Code, the
+  LaTeX Workshop extension.
+
 ### 2026-10-12: data pipeline and provisional splits
 
 - **What landed.** `tactigraph/data.py` downloads the puzzles at two pinned
