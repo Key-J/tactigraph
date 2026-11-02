@@ -339,6 +339,36 @@ def test_mobility_switch_only_zeroes_the_mobility_columns():
     assert without[PIECE].x[:, NODE_SLICES["mobility"]].abs().sum() == 0
 
 
+def _mobility_by_name(graph, step: int) -> dict:
+    """Mobility (legal, safe, checking) of every piece at one time step, by name."""
+    nodes = decode_nodes(graph)
+    x = graph[PIECE].x
+    return {
+        node_name(node): tuple(int(v) for v in x[i, NODE_SLICES["mobility"]].tolist())
+        for i, node in enumerate(nodes)
+        if node[0] - 1 == step
+    }
+
+
+def test_checking_moves_count_only_new_checks():
+    """When the side to move is in check, the other side's moves that merely leave it standing are not checks.
+
+    At Fig. 1's s_1 Black is in check from Qg8. Counted as if it were White's
+    turn, the king and pawns cannot give a new check, the knight only with
+    Nf7+, and the queen keeps checking from 3 of its squares (Qxf8, Qxg7, Qxh7).
+    """
+    mobility = _mobility_by_name(puzzle_to_graph(FIG1, "g1"), step=1)
+    assert {name: m[2] for name, m in mobility.items() if name[0].isupper()} == {
+        "Kg1": 0, "Pg2": 0, "Ph2": 0, "Nh6": 1, "Qg8": 3,
+    }
+    # A reviewer's minimal case: after b8=N+ (check), White's king has three
+    # moves and none of them gives a new check.
+    row = {"PuzzleId": "knightcheck", "FEN": "8/1P6/8/2k5/8/8/8/K7 b - - 0 1", "Moves": "c5c6 b7b8n", "Rating": 1000}
+    graph = puzzle_to_graph(row, "g1")
+    assert _mobility_by_name(graph, step=1)["Ka1"] == (3, 3, 0)
+    check_graph(graph, row)
+
+
 # ---------------------------------------------------------------------------
 # Real puzzles: round trips and an independent re-implementation of the rules
 # ---------------------------------------------------------------------------

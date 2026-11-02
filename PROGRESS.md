@@ -26,6 +26,61 @@ baseline.
 
 ## Log
 
+### 2026-11-01: independent review of the graph encoding, and one fix
+
+- **Review.** Three independent reviewers (separate Claude agents, each
+  working from the written specification rather than from the code or our
+  conclusions) checked the encoding:
+  1. **By hand:** every edge and feature of the Fig. 1 puzzle in all five
+     positions, and five real puzzles (including two where Black solves, en
+     passant, an underpromotion and a pin) matched.
+  2. **An independent re-implementation** written from the docstrings alone
+     produced exactly the builder's graphs for G0 and G1 of all 130,000
+     training and validation puzzles (260,000 comparisons), plus 92 hand-made
+     adversarial cases.
+  3. **An exhaustive sweep** of the 130k graphs, the caches (identical to
+     fresh builds), batching (no edge crosses graphs, labels stay aligned),
+     prediction files and leak control (no two puzzles in different splits
+     have the same G1 graph) found no problem.
+- **The one problem they found** (two reviewers independently): the
+  "checking moves" mobility count was inflated for the side **not** to move
+  whenever the side to move is in check. That side's moves are counted on a
+  turn-flipped board, where the enemy king is already in check, so almost
+  every move "gave check". In Fig. 1 after Qg8+, White's pawns had 2 checking
+  moves each; the true number is 0.
+  - It affected about 11% of piece nodes. Nothing was corrupted: labels,
+    splits and the G1-vs-B2 comparison were unaffected, since B2 uses the same
+    function.
+  - **Fix:** a move now counts as checking only if it creates a new check,
+    from the moved piece or by opening a line (`piece_mobility`). Nothing
+    changes for the side to move.
+  - Graphs and B2 features are versioned, so old caches are not reused:
+    `BUILDER_VERSION = 2`, `FEATURE_VERSION = 2`. **Rebuild your caches**
+    with `uv run python run.py --graphs --graph g1` (and `g0`).
+- **Re-verified after the fix:**
+  - The tests, plus the 5k gate.
+  - Two of the reviewers' scripts, updated to the new definition, on all 130k
+    puzzles: 0 mismatches.
+  - New tests pin the corrected counts for Fig. 1 and a minimal case.
+- **`check_graph` now also checks** rule edges and offsets against the board,
+  identity edges against the piece tracking, move types and material balance,
+  the value and time-step columns, both sides' mobility totals, and `y` and
+  `puzzle_id`. The x-ray definition in the docs now says exactly what the
+  code does: the target is the second piece on the line at any distance; the
+  first may be any piece, kings included; never the slider's own king.
+- **Results regenerated** (30k validation subsample; G0/G1 are still single,
+  untuned runs):
+
+  | model | RMSE before → after | MAE after | Spearman ρ |
+  |---|---|---|---|
+  | B1 | 394.3 (unchanged) | 327.0 | – |
+  | B2, 3 seeds | 281.4 ± 0.3 → 281.2 ± 0.1 | 225.6 | 0.69 |
+  | G0, seed 0 | 367.0 → 365.8 | 297.6 | 0.37 |
+  | G1, seed 0 | 259.1 → 258.4 | 202.6 | 0.75 |
+
+  The changes are within seed noise. G1 still beats B2 in every rating
+  band (`results/metrics_val_bands.csv`).
+
 ### 2026-11-01: first results on the validation subsample (B1, B2, G0, G1)
 
 - **What landed.**

@@ -45,10 +45,11 @@ Message-passing relations (all ``piece -> piece``), listed in ``EDGE_TYPES``
                  diagonally only. An attack on the king is a check.
     ``defends``  a piece -> a friendly piece on a square it attacks, never
                  into a king.
-    ``xray``     a bishop, rook or queen -> the piece right behind the first
-                 piece on one of its lines, whatever the colors of the two,
-                 except the slider's own king. This is the geometry of pins,
-                 skewers and discovered attacks.
+    ``xray``     a bishop, rook or queen -> the second piece on one of its
+                 lines, at any distance behind the first. Both pieces may be of
+                 either color, and the first may be a king; the only exclusion
+                 is the target being the slider's own king. This is the
+                 geometry of pins, skewers and discovered attacks.
 
     Temporal edges, across positions, always pointing forward in time:
 
@@ -88,8 +89,8 @@ Node features (``NODE_FEATURES``)
 
     Mobility, from ``piece_mobility``: the piece's legal moves, its "safe"
     legal moves (after the move, the destination is not attacked by the other
-    side) and its checking moves. Pieces of the side not to move are counted
-    as if it were their turn. These counts let the model see trapped pieces,
+    side) and its checking moves (moves that create a new check). Pieces of
+    the side not to move are counted as if it were their turn. These counts let the model see trapped pieces,
     flight squares and checks that the attack edges alone do not show.
     ``puzzle_to_graph(..., mobility=False)`` fills these columns with zeros
     (same width), for the "without mobility" ablation.
@@ -137,7 +138,7 @@ GRAPH_VARIANTS = ("g0", "g1", "g2")
 
 # Version of the graph content; bump it whenever puzzle_to_graph changes what
 # it produces, so cached graphs from older code are never reused.
-BUILDER_VERSION = 1
+BUILDER_VERSION = 2  # 2 (2026-11-01): checking moves count only newly created checks
 
 # Built graphs are cached under <repo>/cache/graphs (gitignored).
 CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "graphs"
@@ -347,10 +348,17 @@ def piece_mobility(board: chess.Board, square: int) -> tuple:
     """Count a piece's legal, safe and checking moves.
 
     A move is *safe* if, after it, the destination square is not attacked by
-    the other side. Pieces of the side not to move are counted as if it were
-    their turn (on a copy of the board with the turn flipped and no en-passant
-    square). In that hypothetical position the other king may be in check, so
-    "moves" that capture a king are possible there; they are not counted.
+    the other side. A move is *checking* if it creates a check: after it, the
+    enemy king is attacked by a piece that did not attack it before (the moved
+    piece itself, or a piece whose line the move opened).
+
+    Pieces of the side not to move are counted as if it were their turn (on a
+    copy of the board with the turn flipped and no en-passant square). In that
+    hypothetical position the enemy king may already be in check; a move that
+    merely leaves that check standing is not a checking move, and "moves" that
+    capture the king are not counted at all. For the side to move nothing is
+    hypothetical: the enemy king is never in check beforehand, so "checking"
+    is simply "gives check".
 
     Args:
         board: A position (not modified; moves are pushed and popped on a
@@ -368,14 +376,15 @@ def piece_mobility(board: chess.Board, square: int) -> tuple:
         view.turn = piece.color
         view.ep_square = None
     enemy_king = view.king(not piece.color)
+    checkers_before = view.attackers_mask(piece.color, enemy_king)
     legal = safe = checking = 0
     for move in view.generate_legal_moves(from_mask=chess.BB_SQUARES[square]):
         if move.to_square == enemy_king:
             continue
         legal += 1
-        checking += view.gives_check(move)
         view.push(move)
         safe += not view.is_attacked_by(view.turn, move.to_square)  # view.turn is now the other side
+        checking += bool(view.attackers_mask(piece.color, enemy_king) & ~checkers_before)  # a new checker
         view.pop()
     return legal, safe, checking
 
@@ -726,9 +735,19 @@ def check_graph(data: HeteroData, row) -> None:
        to its target square, with the right capture flag, captured value,
        check and mate flags.
     7. Any two copies of one piece are at most two identity hops apart.
-    8. Mobility totals: for the side to move, the per-piece legal and checking
-       moves add up to python-chess's counts for the whole position (skipped
-       when the mobility columns are all zero).
+    8. Mobility totals, for both sides of every position: the per-piece legal
+       and checking moves add up to counts computed for the whole position at
+       once (python-chess's legal moves; for the side not to move, on the
+       turn-flipped board, counting only moves that create a new check).
+       Skipped when the mobility columns are all zero.
+    9. Rule edges equal ``rule_edges(board)`` for every position, offsets
+       included, with no duplicates.
+    10. Identity edges equal the links expected from ``track_pieces`` (each
+        copy to the next one, the s_0 copy to every later one), with the
+        right time gaps; move edges carry the right move type and material
+        balance.
+    11. The ``value``, ``time_step`` and ``is_branch`` columns, the positions'
+        ``is_branch``, ``y`` (the rating) and ``puzzle_id``.
 
     Args:
         data: A graph from ``puzzle_to_graph``.
@@ -798,6 +817,11 @@ def check_graph(data: HeteroData, row) -> None:
         value = PIECE_VALUES[victim - 1] if board.is_capture(move) else 0
         assert attr[5] == value, f"{pid}: move {i} captured value"
         assert attr[6] == float(after.is_check()) and attr[7] == float(after.is_checkmate()), f"{pid}: move {i} flags"
+        move_type = "solution" if board.color_at(move.from_square) == chess.WHITE else "opponent"
+        expected_type = [float(name == move_type) for name in MOVE_TYPES]
+        assert attr[: len(MOVE_TYPES)] == expected_type, f"{pid}: move {i} type"
+        balance = material(after, chess.WHITE) - material(after, chess.BLACK)
+        assert attr[8] == balance, f"{pid}: move {i} material balance"
 
     # 7. Copies of a piece within two identity hops. Copies of one piece form
     # a connected component of the identity edges.
@@ -816,14 +840,77 @@ def check_graph(data: HeteroData, row) -> None:
                 frontier.append(n)
         assert component - {node} <= two_hops, f"{pid}: a copy of node {node} is more than two hops away"
 
-    # 8. Mobility totals for the side to move.
+    # 8. Mobility totals, both sides, counted for the whole position at once.
     mobility = x[:, NODE_SLICES["mobility"]]
+    side = x[:, NODE_SLICES["side"]].squeeze(1)
     if mobility.abs().sum() > 0:
         for p, board in enumerate(boards):
-            mine = (position == p) & (x[:, NODE_SLICES["side"]].squeeze(1) == float(board.turn == chess.WHITE))
-            legal = list(board.legal_moves)
-            assert mobility[mine, 0].sum() == len(legal), f"{pid}: legal-move total at position {p}"
-            assert mobility[mine, 2].sum() == sum(board.gives_check(m) for m in legal), f"{pid}: checks at {p}"
+            for color in (chess.WHITE, chess.BLACK):
+                mine = (position == p) & (side == float(color == chess.WHITE))
+                if color == board.turn:
+                    legal = list(board.legal_moves)
+                    checks = sum(board.gives_check(m) for m in legal)
+                else:  # as if it were this side's turn; only newly created checks count
+                    view = board.copy(stack=False)
+                    view.turn, view.ep_square = color, None
+                    king = view.king(not color)
+                    before = view.attackers(color, king)
+                    legal = [m for m in view.legal_moves if m.to_square != king]
+                    checks = 0
+                    for m in legal:
+                        view.push(m)
+                        checks += bool(view.attackers(color, king) - before)
+                        view.pop()
+                assert mobility[mine, 0].sum() == len(legal), f"{pid}: legal-move total, position {p}, side {color}"
+                assert mobility[mine, 2].sum() == checks, f"{pid}: checking-move total, position {p}, side {color}"
+
+    # 9. Rule edges against the boards, offsets included (sorted lists, so
+    # duplicates would show).
+    node_at = {(p, square): i for i, (p, square, _, _) in enumerate(nodes)}
+    for rel in RULE_RELATIONS:
+        store = data[PIECE, rel, PIECE]
+        got = sorted(
+            (s, t, tuple(a)) for (s, t), a in zip(store.edge_index.t().tolist(), store.edge_attr.tolist())
+        )
+        expected = sorted(
+            (
+                node_at[p, a],
+                node_at[p, b],
+                (
+                    float(chess.square_file(b) - chess.square_file(a)),
+                    float(chess.square_rank(b) - chess.square_rank(a)),
+                ),
+            )
+            for p, board in enumerate(boards)
+            for a, b in rule_edges(board)[rel]
+        )
+        assert got == expected, f"{pid}: {rel} edges differ from the boards"
+
+    # 10. Identity edges against the piece tracking.
+    occupants = track_pieces(boards, moves)
+    square_of = [{piece_id: square for square, piece_id in occupant.items()} for occupant in occupants]
+    expected = []
+    for piece_id in square_of[0]:
+        present = [p for p in range(len(boards)) if piece_id in square_of[p]]
+        links = set(zip(present, present[1:])) | {(1, later) for later in present if later >= 3 and 1 in present}
+        expected += [
+            (node_at[a, square_of[a][piece_id]], node_at[b, square_of[b][piece_id]], (float(b - a),))
+            for a, b in links
+        ]
+    store = data[PIECE, "identity", PIECE]
+    got = sorted((s, t, tuple(a)) for (s, t), a in zip(store.edge_index.t().tolist(), store.edge_attr.tolist()))
+    assert got == sorted(expected), f"{pid}: identity edges differ from the piece tracking"
+
+    # 11. Remaining node columns and graph-level attributes.
+    piece_type = torch.tensor([node[2] for node in nodes])
+    values = torch.tensor(PIECE_VALUES, dtype=torch.float)[piece_type - 1]
+    assert torch.equal(x[:, NODE_SLICES["value"]].squeeze(1), values), f"{pid}: value column"
+    assert torch.equal(x[:, NODE_SLICES["time_step"]].squeeze(1), (position - 1).float()), f"{pid}: time_step column"
+    assert (x[:, NODE_SLICES["is_branch"]] == 0).all(), f"{pid}: is_branch column"  # G0/G1 have no branches
+    is_branch = data[POSITION].is_branch
+    assert is_branch.shape == (num_positions,) and not is_branch.any(), f"{pid}: positions' is_branch"
+    assert float(data.y) == float(row["Rating"]), f"{pid}: y is not the rating"
+    assert data.puzzle_id == str(row["PuzzleId"]), f"{pid}: puzzle_id"
 
 
 # ---------------------------------------------------------------------------

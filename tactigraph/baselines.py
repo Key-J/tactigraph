@@ -61,7 +61,7 @@ from tactigraph.graphs import (
 
 # Version of the feature definitions; bump it when puzzle_features changes, so
 # cached feature tables from older code are not reused.
-FEATURE_VERSION = 1
+FEATURE_VERSION = 2  # 2 (2026-11-01): checking-move counts only count newly created checks
 FEATURE_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "features"
 
 # LightGBM settings shared by every B2 run. The tuned ones are drawn from
