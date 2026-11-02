@@ -24,11 +24,18 @@ RMSE by 400-point rating band. Runs of one model that differ only in their
 seed (``g1_seed0``, ``g1_seed1``, ...) are summarized as mean and standard
 deviation by ``summarize_runs``. ``label_noise_diagnostics`` gives the
 label-uncertainty numbers reported next to the results.
+
+Error analysis (``run.py --analyze``): ``breakdown_table`` compares the
+models' RMSE across groups of puzzles (rating band, solution length, the
+solver's color, Lichess themes), averaging each model's seeds, and
+``plot_band_rmse`` and ``plot_predicted_vs_true`` draw the figures.
 """
 
 import re
 from pathlib import Path
 
+import chess
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
@@ -284,3 +291,146 @@ def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:
         "n_settled_both": int(both.sum()),
         "rms_change": float(np.sqrt(np.mean(change**2))),
     }
+
+
+# ---------------------------------------------------------------------------
+# Error analysis
+# ---------------------------------------------------------------------------
+
+# Figure styling: chart surface, text inks, and the validated categorical
+# palette (fixed order, so a model keeps its color in every figure).
+_SURFACE, _INK, _MUTED, _GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e1e0d9"
+SERIES_COLORS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100")
+
+
+def puzzle_groups(puzzles: pd.DataFrame) -> pd.DataFrame:
+    """Describe each puzzle by the groupings used in the error analysis.
+
+    Args:
+        puzzles: Puzzle table rows (columns ``FEN``, ``Moves``, ``Rating``,
+            ``Themes``).
+
+    Returns:
+        One row per puzzle (same order) with columns ``band`` (400-point
+        rating band), ``solution_plies`` (as text, 9 or more grouped as
+        ``"9+"``), ``solver`` (``"White"`` or ``"Black"``: the side that does
+        NOT make the setup move) and ``themes`` (list of Lichess themes).
+    """
+    plies = np.array([len(moves.split()) - 1 for moves in puzzles["Moves"]])
+    setup_by_white = np.array([chess.Board(fen).turn == chess.WHITE for fen in puzzles["FEN"]])
+    return pd.DataFrame(
+        {
+            "band": rating_band(puzzles["Rating"].to_numpy(dtype=float)),
+            "solution_plies": [str(n) if n < 9 else "9+" for n in plies],
+            "solver": np.where(setup_by_white, "Black", "White"),
+            "themes": [list(themes) for themes in puzzles["Themes"]],
+        }
+    )
+
+
+def breakdown_table(puzzles: pd.DataFrame, prediction_paths, by: str, min_count: int = 1) -> pd.DataFrame:
+    """Compare the models' errors across groups of puzzles.
+
+    For every model (runs that differ only in their seed are averaged), the
+    RMSE and bias within each group. A puzzle can belong to several groups
+    when ``by == "themes"``.
+
+    Args:
+        puzzles: The evaluation set (columns ``PuzzleId``, ``Rating``,
+            ``FEN``, ``Moves``, ``Themes``).
+        prediction_paths: Prediction CSVs, one per run (e.g. all of
+            ``results/preds/``).
+        by: A column of ``puzzle_groups``: ``"band"``, ``"solution_plies"``,
+            ``"solver"`` or ``"themes"``.
+        min_count: Leave out groups with fewer puzzles than this.
+
+    Returns:
+        One row per group with ``n``, then ``rmse_<model>`` and
+        ``bias_<model>`` for each model, sorted by group (themes: by ``n``,
+        largest first).
+    """
+    groups = puzzle_groups(puzzles)
+    if by == "themes":
+        exploded = groups[["themes"]].reset_index(names="row").explode("themes").dropna()
+        rows, labels = exploded["row"].to_numpy(dtype=int), exploded["themes"].to_numpy()
+    else:  # .values keeps the rating bands' categorical order
+        rows, labels = np.arange(len(puzzles)), groups[by].values
+    per_run = {}
+    for path in sorted(Path(p) for p in prediction_paths):
+        y_true, y_pred = align_predictions(read_predictions(path), puzzles)
+        per_run[path.stem] = rmse_by_group(y_true[rows], y_pred[rows], labels)
+    table = pd.DataFrame({"n": next(iter(per_run.values()))["n"]})
+    for family in sorted({run_family(run) for run in per_run}):
+        runs = [table_ for run, table_ in per_run.items() if run_family(run) == family]
+        table[f"rmse_{family}"] = pd.concat([t["rmse"] for t in runs], axis=1).mean(axis=1)
+        table[f"bias_{family}"] = pd.concat([t["bias"] for t in runs], axis=1).mean(axis=1)
+    table = table[table["n"] >= min_count]
+    return table.sort_values("n", ascending=False) if by == "themes" else table
+
+
+def _style(ax) -> None:
+    """Recessive axes and grid in the project's figure style."""
+    ax.set_facecolor(_SURFACE)
+    ax.grid(axis="y", color=_GRID, linewidth=1)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.spines["bottom"].set_color("#c3c2b7")
+    ax.tick_params(colors=_MUTED, length=0)
+
+
+def plot_band_rmse(band_table: pd.DataFrame, models: list, path=None):
+    """Grouped bars: each model's RMSE in each 400-point rating band.
+
+    Args:
+        band_table: ``breakdown_table(..., by="band")``.
+        models: Model names to draw, in legend order (at most 4, e.g.
+            ``["b1", "b2", "g0", "g1"]``); each keeps its color.
+        path: Where to save the PNG; ``None`` does not save.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    fig, ax = plt.subplots(figsize=(9, 3.8), facecolor=_SURFACE, layout="constrained")
+    width = 0.8 / len(models)
+    x = np.arange(len(band_table))
+    for i, (model, color) in enumerate(zip(models, SERIES_COLORS)):
+        ax.bar(x + (i - (len(models) - 1) / 2) * width, band_table[f"rmse_{model}"], width * 0.92,
+               color=color, label=model.upper())
+    ax.set_xticks(x, [f"{band}\n{n:,} puzzles" for band, n in zip(band_table.index, band_table["n"])])
+    ax.set_ylabel("RMSE (rating points)", color=_MUTED)
+    ax.set_title("Validation RMSE by rating band", loc="left", color=_INK, fontsize=11)
+    _style(ax)
+    ax.legend(frameon=False, labelcolor=_MUTED, ncol=len(models))
+    if path is not None:
+        fig.savefig(path, dpi=200, facecolor=_SURFACE)
+    return fig
+
+
+def plot_predicted_vs_true(puzzles: pd.DataFrame, prediction_paths: dict, path=None):
+    """Density of predicted against true ratings, one panel per model.
+
+    Args:
+        puzzles: The evaluation set (``PuzzleId``, ``Rating``).
+        prediction_paths: Model name -> one prediction CSV (e.g. seed 0).
+        path: Where to save the PNG; ``None`` does not save.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    fig, axes = plt.subplots(1, len(prediction_paths), figsize=(4.2 * len(prediction_paths), 4),
+                             facecolor=_SURFACE, layout="constrained", squeeze=False)
+    limits = (400, 2900)
+    for ax, (name, pred_path) in zip(axes[0], prediction_paths.items()):
+        y_true, y_pred = align_predictions(read_predictions(pred_path), puzzles)
+        ax.hexbin(y_true, y_pred, gridsize=45, extent=limits * 2, cmap="Blues", mincnt=1, bins="log")
+        ax.plot(limits, limits, color=_MUTED, linewidth=1, linestyle="--")  # perfect prediction
+        rmse = compute_metrics(y_true, y_pred)["rmse"]
+        ax.set_title(f"{name.upper()}  (RMSE {rmse:.0f})", loc="left", color=_INK, fontsize=11)
+        ax.set_xlabel("true rating", color=_MUTED)
+        ax.set_ylabel("predicted rating", color=_MUTED)
+        ax.set_xlim(limits)
+        ax.set_ylim(limits)
+        _style(ax)
+    if path is not None:
+        fig.savefig(path, dpi=200, facecolor=_SURFACE)
+    return fig

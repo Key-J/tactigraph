@@ -11,6 +11,7 @@ Examples::
     uv run python run.py --model b2 --seed 0       # B2 with the chosen settings
     uv run python run.py --model gnn --tune        # search the GNN settings on G1 (resumable)
     uv run python run.py --evaluate                # score every prediction file
+    uv run python run.py --analyze                 # error analysis tables and figures
     uv run python run.py --model gnn --graph g1 --seed 0
     uv run python run.py --model b3-scratch --seed 0
 
@@ -39,7 +40,14 @@ from tactigraph.data import (
     select_puzzles,
     summarize_splits,
 )
-from tactigraph.evaluate import score_run, summarize_runs, write_predictions
+from tactigraph.evaluate import (
+    breakdown_table,
+    plot_band_rmse,
+    plot_predicted_vs_true,
+    score_run,
+    summarize_runs,
+    write_predictions,
+)
 
 MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
 # Same as tactigraph.graphs.GRAPH_VARIANTS. Spelled out here because importing
@@ -60,8 +68,8 @@ def parse_args(argv=None) -> argparse.Namespace:
 
     Returns:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
-        ``evaluate``, ``model``, ``graph``, ``tune``, ``seed`` and
-        ``workers``.
+        ``evaluate``, ``analyze``, ``model``, ``graph``, ``tune``, ``seed``
+        and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -88,6 +96,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--evaluate",
         action="store_true",
         help="score every prediction file in results/preds/ on the validation subsample",
+    )
+    parser.add_argument(
+        "--analyze",
+        action="store_true",
+        help="error analysis of every prediction file on the validation subsample (results/analysis/)",
     )
     parser.add_argument(
         "--model",
@@ -119,8 +132,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="processes for CPU-bound steps (default: half the cores)",
     )
     args = parser.parse_args(argv)
-    if not (args.data or args.pilot or args.graphs or args.evaluate or args.describe) and args.model is None:
-        parser.error("choose a model with --model, or use --data, --pilot, --graphs, --describe or --evaluate")
+    standalone = args.data or args.pilot or args.graphs or args.evaluate or args.analyze or args.describe
+    if not standalone and args.model is None:
+        parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
     return args
 
 
@@ -535,6 +549,40 @@ def evaluate_all(workers: int) -> pd.DataFrame:
     return summary
 
 
+ANALYSIS_DIR = RESULTS_DIR / "analysis"
+
+
+def analyze_validation(workers: int) -> None:
+    """Break every model's validation error down by group of puzzles, with figures.
+
+    Uses every prediction file in ``results/preds/`` (seeds of one model are
+    averaged). Writes to ``results/analysis/``:
+
+    * ``val_by_band.csv``, ``val_by_solution_plies.csv``, ``val_by_solver.csv``
+      and ``val_by_themes.csv`` (themes with at least 200 puzzles): the number
+      of puzzles and each model's RMSE and bias per group;
+    * ``val_band_rmse.png`` (RMSE by rating band, per model) and
+      ``val_pred_vs_true.png`` (predicted against true rating for B2 and G1,
+      seed 0).
+
+    Args:
+        workers: Processes to use if the split table has to be built.
+    """
+    _, val = load_samples(workers)
+    paths = sorted(PREDS_DIR.glob("*.csv"))
+    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+    tables = {}
+    for by, min_count in (("band", 1), ("solution_plies", 1), ("solver", 1), ("themes", 200)):
+        tables[by] = breakdown_table(val, paths, by, min_count)
+        tables[by].round(1).to_csv(ANALYSIS_DIR / f"val_by_{by}.csv", index_label=by)
+    models = [m for m in ("b1", "b2", "g0", "g1") if f"rmse_{m}" in tables["band"].columns]
+    plot_band_rmse(tables["band"], models, ANALYSIS_DIR / "val_band_rmse.png")
+    seed0 = {m: PREDS_DIR / f"{m}_seed0.csv" for m in ("b2", "g1") if (PREDS_DIR / f"{m}_seed0.csv").exists()}
+    plot_predicted_vs_true(val, seed0, ANALYSIS_DIR / "val_pred_vs_true.png")
+    print(tables["band"].round(1).to_string())
+    print(f"analysis tables and figures -> {ANALYSIS_DIR}")
+
+
 def main(argv=None) -> None:
     """Prepare the data, score predictions, or run one experiment.
 
@@ -547,6 +595,9 @@ def main(argv=None) -> None:
         return
     if args.evaluate:
         evaluate_all(args.workers)
+        return
+    if args.analyze:
+        analyze_validation(args.workers)
         return
     if args.describe:
         describe_puzzle(args.describe, args.graph)

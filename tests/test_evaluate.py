@@ -90,3 +90,33 @@ def test_summarize_runs_groups_seeds():
     assert summary.loc["g1", "rmse_mean"] == pytest.approx(305)
     assert summary.loc["g1", "rmse_sd"] == pytest.approx(np.std([300, 310], ddof=1))
     assert summary.loc["b1", "seeds"] == 1
+
+
+def test_breakdown_table_groups_and_averages_seeds(tmp_path):
+    """Per-group RMSE averages a model's seeds; themes may put a puzzle in several groups."""
+    from tactigraph.evaluate import breakdown_table
+
+    fen_black_solves = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"  # White makes the setup move
+    fen_white_solves = "4k3/8/8/8/8/8/8/4K3 b - - 0 1"
+    puzzles = pd.DataFrame(
+        {
+            "PuzzleId": ["a", "b", "c"],
+            "Rating": [700.0, 1500.0, 2500.0],
+            "FEN": [fen_black_solves, fen_white_solves, fen_white_solves],
+            "Moves": ["e1e2 e8e7", "e8e7 e1e2", "e8e7 e1e2 e7e8 e2e1"],
+            "Themes": [["mate", "short"], ["short"], ["long"]],
+        }
+    )
+    write_predictions(["a", "b", "c"], [800.0, 1500.0, 2300.0], tmp_path / "m_seed0.csv")  # errors 100, 0, -200
+    write_predictions(["a", "b", "c"], [600.0, 1500.0, 2500.0], tmp_path / "m_seed1.csv")  # errors -100, 0, 0
+    paths = sorted(tmp_path.glob("*.csv"))
+    by_band = breakdown_table(puzzles, paths, "band")
+    assert list(by_band.index) == ["400-800", "1200-1600", "2400+"]  # band order kept, empty bands dropped
+    assert by_band.loc["400-800", "rmse_m"] == pytest.approx(100)  # mean of the two seeds' RMSE
+    assert by_band.loc["2400+", "rmse_m"] == pytest.approx(100)  # (200 + 0) / 2
+    by_solver = breakdown_table(puzzles, paths, "solver")
+    assert by_solver.loc["Black", "n"] == 1 and by_solver.loc["White", "n"] == 2
+    by_length = breakdown_table(puzzles, paths, "solution_plies")
+    assert by_length.loc["1", "n"] == 2 and by_length.loc["3", "n"] == 1
+    by_theme = breakdown_table(puzzles, paths, "themes")
+    assert by_theme.loc["short", "n"] == 2 and by_theme.index[0] == "short"  # largest first

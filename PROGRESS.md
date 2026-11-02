@@ -26,6 +26,42 @@ baseline.
 
 ## Log
 
+### 2026-11-01: GNN search started, and a first error analysis
+
+- **GNN search** (`uv run python run.py --model gnn --tune`):
+  - 20 configurations, the same budget B2 got: dropout, weight decay,
+    learning rate (with or without a cosine schedule), width 64/128/192, 3 or
+    4 layers, and an optional feed-forward block. The grid leans towards
+    regularization because the first G1 run overfit after 7 epochs.
+  - It runs on G1; the winner is reused for G0 and every later GNN variant,
+    as the team decided.
+  - Each finished trial goes straight into `results/tuning/gnn_search.csv`,
+    so an interrupted search resumes where it stopped. The winner goes to
+    `results/tuning/gnn_best.json`, which later `--model gnn` runs pick up.
+  - B2's search now uses the same configuration sampler and draws the same
+    20 configurations as before.
+- **Error analysis** (`uv run python run.py --analyze`, about a minute;
+  `results/analysis/`). It is preliminary: G1 is still the single untuned
+  run, against B2's 3-seed mean.
+  - **Rating band** (`val_band_rmse.png`):
+    - G1 is best in every band except 1200–1600, where B1 wins (178)
+      because it always predicts the mean, which sits in that band.
+    - All models over-rate easy puzzles and under-rate hard ones (G1's bias:
+      +265 at 400–800, −512 at 2400+), i.e. they pull predictions towards
+      the mean.
+    - G1 does this less than B2; see the spread along the diagonal in
+      `val_pred_vs_true.png`.
+  - **Solution length:** G1 beats B2 at every length (1 ply: 199 vs 208;
+    3 plies: 254 vs 278; 5: 272 vs 296; 7: 287 vs 307).
+  - **Solver color:** Black 255 vs White 261 for G1, no real difference. As
+    expected, since boards are mirrored.
+  - **Themes** (at least 200 puzzles each): G1 beats B2 on every theme.
+    - Largest gains: intermezzo −54, back-rank mate −49, **pin −40**,
+      mate in 3 −31, kingside attack −31, quiet move −29.
+    - Smallest: zugzwang −3, mate in 1 −10, skewer −10.
+    - The pin result is a hint that the x-ray edges matter; H1 (G1 without
+      rule edges) will test that.
+
 ### 2026-11-01: independent review of the graph encoding, and one fix
 
 - **Review.** Three independent reviewers (separate Claude agents, each

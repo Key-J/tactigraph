@@ -80,9 +80,9 @@ order (rows fill in as the project progresses):
 | 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
 | 2. Graphs and pilot | `uv run python run.py --pilot`, then `uv run python run.py --graphs --graph g1` (likewise `g0`) | `results/pilot_graphs.csv`; graph caches in `cache/graphs/` | works: pilot about 1 min; caches about 3.5 min (G1) and 2.5 min (G0) with 12 processes, 3.8 GB and 1.3 GB on disk, peak RAM 15 GB while building G1 |
 | 3. Baselines B1, B2 | `uv run python run.py --model b1`; `--model b2 --tune`, then `--model b2 --seed 0` (1, 2) | `results/preds/b1_seed0.csv`, `results/preds/b2_seed0.csv`, ...; `results/tuning/b2_search.csv`, `b2_best.json` | works: B1 seconds; B2 features about 1.5 min the first time (12 processes), search about 2 min, each seed under 1 min |
-| 4. GNN | `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`) | `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/best.pt` | works: about 86 s per epoch on an RTX 5070 Ti laptop GPU, 13–17 min per run with early stopping; settings not tuned yet |
+| 4. GNN | `uv run python run.py --model gnn --tune` (search on G1), then `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`, seeds 1 and 2) | `results/tuning/gnn_search.csv`, `results/tuning/gnn_best.json`; `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/` | works: about 80 s per epoch on an RTX 5070 Ti laptop GPU, 13–17 min per run with early stopping; the search (20 trials) takes several hours |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
-| 6. Metrics, tables, figures | `uv run python run.py --evaluate` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv` | works on the validation subsample; test-set scoring comes at the end |
+| 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 
 Hardware, run times and the exact list of runs behind each table will be added
 here as the experiments land.
@@ -147,9 +147,17 @@ so far: `b1`, `b2` and `gnn`.
 - **GNN** (`--model gnn --graph g0|g1`) loads the cached graphs (built
   automatically if missing), trains the relational graph transformer in
   `tactigraph/model.py` with the shared loop in `tactigraph/train.py`, keeps
-  the epoch with the best validation RMSE (`checkpoints/<run>/best.pt`), and
-  logs every epoch to `results/logs/<run>.csv`. The settings are
-  `GNN_SETTINGS` in `run.py`.
+  the epoch with the best validation RMSE (`checkpoints/<run>/best.pt`, with
+  the settings used in `settings.json` next to it), and logs every epoch to
+  `results/logs/<run>.csv`.
+- **GNN settings** come from a search on G1: `uv run python run.py --model
+  gnn --tune` tries 20 configurations of `GNN_SEARCH_SPACE` in `run.py`
+  (dropout, weight decay, learning rate and schedule, width, depth, a
+  feed-forward block), the same budget B2 got. Each finished trial is saved
+  at once to `results/tuning/gnn_search.csv`, so an interrupted search
+  resumes where it stopped. The winner, `results/tuning/gnn_best.json`, is
+  then used by every GNN run, G0 and G1 alike; until it exists, runs use
+  `GNN_SETTINGS`.
 
 ### Graphs
 
