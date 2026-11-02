@@ -399,6 +399,148 @@ def test_ablations_get_their_own_cache_files():
 
 
 # ---------------------------------------------------------------------------
+# G2: branches at the solver's decisions
+# ---------------------------------------------------------------------------
+
+# Fig. 1's branches under the Forcing policy, worked out by hand (solver view):
+# at s_0 the only non-solution check is Nf7+ (no captures exist); its replies
+# are ...Rxf7 (a capture) and ...Kg8. At s_2, Nf7# is the solution (and mates),
+# so the only candidate is the capture Nxg8; its replies are ...Kxg8 (a
+# capture) and, first in UCI order among the quiet moves, ...g7-g5.
+# Tuples: (parent position, move, move type, time step).
+FIG1_FORCING_BRANCHES = [
+    (1, "h6f7", "alternative", 1),
+    (5, "f8f7", "reply", 2),
+    (5, "h8g8", "reply", 2),
+    (3, "h6g8", "alternative", 3),
+    (8, "h8g8", "reply", 4),
+    (8, "g7g5", "reply", 4),
+]
+
+
+def _branches(positions: dict) -> list:
+    """The branch positions of a graph_positions result, as comparable tuples."""
+    return [
+        (positions["parents"][c], positions["moves"][c].uci(), positions["move_types"][c], positions["time_steps"][c])
+        for c in range(positions["num_main"], len(positions["boards"]))
+    ]
+
+
+def test_fig1_forcing_branches_match_the_hand_derivation():
+    """The Forcing policy picks exactly the branches worked out by hand for Fig. 1."""
+    from tactigraph.graphs import graph_positions
+
+    positions = graph_positions(FIG1, "g2")
+    assert positions["num_main"] == 5
+    assert _branches(positions) == FIG1_FORCING_BRANCHES
+    graph = puzzle_to_graph(FIG1, "g2")
+    assert graph[POSITION].is_branch.tolist() == [False] * 5 + [True] * 6
+    check_graph(graph, FIG1)
+
+
+@pytest.mark.parametrize("row", [FIG1, CASTLING, EN_PASSANT, PROMOTION], ids=lambda r: r["PuzzleId"])
+def test_g2_main_line_is_exactly_g1(row):
+    """Branches are appended: G2's main-line nodes, features and edges equal G1's."""
+    g1, g2 = puzzle_to_graph(row, "g1"), puzzle_to_graph(row, "g2")
+    n = g1[PIECE].num_nodes
+    assert torch.equal(g2[PIECE].x[:n], g1[PIECE].x)
+    for edge_type in EDGE_TYPES:
+        index, attr = g2[edge_type].edge_index, g2[edge_type].edge_attr
+        inside = (index < n).all(0)
+        assert torch.equal(index[:, inside], g1[edge_type].edge_index), edge_type
+        assert torch.equal(attr[inside], g1[edge_type].edge_attr), edge_type
+
+
+def test_mating_alternatives_and_the_solution_are_never_branches():
+    """With two mating moves available, neither the solution nor the other mate is a wrong alternative."""
+    from tactigraph.graphs import graph_positions
+
+    # After ...Kh8, both Ra8# (the solution) and Rb8# mate; nothing else checks or captures.
+    row = {"PuzzleId": "twomates", "FEN": "6k1/6pp/8/8/8/8/5PPP/RR4K1 b - - 0 1", "Moves": "g8h8 a1a8", "Rating": 800}
+    for policy in ("forcing", "random"):
+        positions = graph_positions(row, "g2", policy)
+        assert all(move not in ("a1a8", "b1b8") for _, move, _, _ in _branches(positions)), policy
+    assert _branches(graph_positions(row, "g2", "forcing")) == []  # no check or capture left to pick
+    check_graph(puzzle_to_graph(row, "g2"), row)
+
+
+def test_random_branches_are_reproducible_and_match_forcing_counts():
+    """Random picks as many alternatives per decision as Forcing, the same ones every time."""
+    from tactigraph.graphs import graph_positions
+
+    forcing = graph_positions(FIG1, "g2", "forcing")
+    random_a, random_b = graph_positions(FIG1, "g2", "random"), graph_positions(FIG1, "g2", "random")
+    assert _branches(random_a) == _branches(random_b)
+
+    def alternatives_per_decision(positions):
+        return sorted(parent for parent, _, kind, _ in _branches(positions) if kind == "alternative")
+
+    assert alternatives_per_decision(random_a) == alternatives_per_decision(forcing) == [1, 3]
+    graph = puzzle_to_graph(FIG1, "g2", branch_policy="random")
+    check_graph(graph, FIG1, branch_policy="random")
+
+
+def test_compact_storage_round_trips_exactly(tmp_path):
+    """compact_graph + PuzzleGraphs.get give back exactly the original float32/int64 graph."""
+    from torch_geometric.data import InMemoryDataset
+
+    from tactigraph.graphs import PuzzleGraphs, compact_graph
+
+    originals = [puzzle_to_graph(FIG1, "g2"), puzzle_to_graph(PROMOTION, "g1")]
+    path = tmp_path / "compact.pt"
+    InMemoryDataset.save([compact_graph(puzzle_to_graph(r, v)) for r, v in ((FIG1, "g2"), (PROMOTION, "g1"))],
+                         str(path))
+    dataset = PuzzleGraphs(path)
+    assert dataset._data[PIECE].x.dtype == torch.float16  # stored compactly
+    for i, original in enumerate(originals):
+        restored = dataset[i]
+        assert restored[PIECE].x.dtype == torch.float32
+        assert_same_graph(original, restored)
+
+
+def test_cache_built_in_parts(tmp_path, monkeypatch):
+    """A cache larger than CACHE_PART_SIZE is saved in parts and reads back in order, exactly."""
+    import pandas as pd
+    from torch_geometric.loader import DataLoader
+
+    import tactigraph.graphs as graphs_module
+    from tactigraph.graphs import PuzzleGraphParts, load_or_build_graphs
+    from tactigraph.model import feature_statistics
+
+    monkeypatch.setattr(graphs_module, "CACHE_PART_SIZE", 2)
+    torch.ones(1_000_000).sum()  # start the OpenMP thread pool first, as a training process would have
+    rows = pd.DataFrame([FIG1, CASTLING, EN_PASSANT, PROMOTION, mirror_row({**FIG1, "PuzzleId": "fig1b"})])
+    dataset = load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)
+    assert isinstance(dataset, PuzzleGraphParts) and len(dataset.parts) == 3
+    assert dataset.puzzle_ids == list(rows["PuzzleId"])
+    for i, (_, row) in enumerate(rows.iterrows()):
+        assert_same_graph(dataset[i], puzzle_to_graph(row, "g2"))
+    again = load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)  # read from the parts
+    assert again.puzzle_ids == dataset.puzzle_ids
+    batch = next(iter(DataLoader(dataset, batch_size=5)))
+    assert batch.num_graphs == 5
+    stats = feature_statistics(dataset)
+    assert stats["node"][0].shape == (dataset[0][PIECE].x.size(1),)
+
+
+def test_failed_cache_part_raises_and_leaves_no_cache(tmp_path, monkeypatch):
+    """If building a part fails (in its child process), loading raises and no part or manifest is left."""
+    import pandas as pd
+
+    import tactigraph.graphs as graphs_module
+    from tactigraph.graphs import load_or_build_graphs
+
+    def broken_build(*args, **kwargs):
+        raise ValueError("simulated failure")
+
+    monkeypatch.setattr(graphs_module, "build_graphs", broken_build)
+    rows = pd.DataFrame([FIG1])
+    with pytest.raises(RuntimeError, match="failed"):
+        load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)
+    assert not list(tmp_path.rglob("*.pt")) and not list(tmp_path.rglob("*.parts.json"))
+
+
+# ---------------------------------------------------------------------------
 # Real puzzles: round trips and an independent re-implementation of the rules
 # ---------------------------------------------------------------------------
 
@@ -482,6 +624,8 @@ def test_real_puzzles_pass_all_checks(real_puzzles):
         check_graph(puzzle_to_graph(row, "g1"), row)
         check_graph(puzzle_to_graph(row, "g0"), row)
         check_graph(puzzle_to_graph(row, "g1", with_rule_edges=False), row, with_rule_edges=False)
+        check_graph(puzzle_to_graph(row, "g2"), row)
+        check_graph(puzzle_to_graph(row, "g2", branch_policy="random"), row, branch_policy="random")
 
 
 def test_real_puzzles_match_the_reference_rules(real_puzzles):

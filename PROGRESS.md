@@ -12,19 +12,101 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 - [x] Repo, pinned environment and module skeleton
 - [x] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
   (splits frozen on 2026-11-01)
-- [x] Graphs: `puzzle_to_graph` for G0 and G1 (2026-11-01; G2 branches later)
+- [x] Graphs: `puzzle_to_graph` for G0 and G1 (2026-11-01; G2 branches 2026-11-02)
 - [x] 5k-puzzle pilot (graph sizes and speed) (2026-11-01, `results/pilot_graphs.csv`)
 - [x] Baselines B1 (training mean) and B2 (LightGBM) (2026-11-01)
 - [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
 - [x] GNN on G0 and G1: model, training loop, evaluation (tuned, 3 seeds each, 2026-11-02)
 
-After the milestone: B3 (Maia-2 + GRU, fine-tuned and from scratch), H1 (G1
-without rule edges), G2 branches and H2 (pilot-gated), error analysis, blog
-post, and the reproduction steps in the README (there is no final Colab; see
-the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
-baseline.
+After the milestone:
+- [x] H1, G1 without rule edges (3 seeds, 2026-11-02)
+- [x] Error analysis on validation: bands, solution length, themes, solver
+  color (2026-11-02)
+- [ ] B3, Maia-2 + GRU, fine-tuned and from scratch: first runs done
+  (2026-11-02); tuning and seeds 1–2 to do
+- [ ] G2 branches and H2, Forcing vs. Random: first runs done (2026-11-02);
+  seeds 1–2 to do
+- [ ] Test-set evaluation (once, at the end), blog post, and the README's
+  reproduction steps (there is no final Colab; see the 2026-10-28 entry)
+
+Stretch: further graph ablations (mobility, architecture variants: both
+implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-02: G2 and H2 results (seed 0, G1's tuned settings)
+
+- **Validation results** (the 30k subsample; the same 100k training puzzles).
+  The other rows are scored from copies of their prediction files
+  (`overnight-2` and `b3-maia2`), by the same `--evaluate`.
+
+  | model | runs | RMSE | MAE | bias |
+  |---|---|---|---|---|
+  | G1, solution line | 3 seeds | 254.7 ± 1.5 | 200.8 | +0 |
+  | **G2 Forcing** (checks, then captures) | 1 | **238.5** | **185.0** | −4 |
+  | G2 Random (same branch counts) | 1 | 255.7 | 200.8 | −1 |
+  | B3, Maia-2 fine-tuned (untuned) | 1 | 233.4 | 180.8 | −45 |
+
+- **G2 Forcing gains 16 RMSE over G1.** That is the largest gain from any
+  graph change so far.
+  - It is better in every rating band (by 9–31) and at every solution
+    length (by 6–17).
+  - It beats fine-tuned B3 in the 1600–2000 band (213 vs 234), on one-move
+    puzzles (186 vs 201), on sacrifices and on most mate themes. It is
+    nearly unbiased (−4, against B3's −45).
+  - It gains most on mating attacks (mate in 2 and 3, back-rank mates,
+    about −25) and gains about −15 on quiet moves, zugzwang and pawn
+    endgames. There it is still far behind B3 (+32, +79, +58); see
+    `team_decisions.md` G8.
+- **H2: the choice of moves is what matters, not the graph size.**
+  - G2 Random has exactly as many alternatives at each decision as Forcing,
+    so its graphs are just as large. It scores 255.7, level with G1, and is
+    worse than Forcing on every theme.
+  - This is also the proposal's shortcut check: the branch count alone
+    explains none of Forcing's gain.
+  - Random is better than G1 by about 5 on quiet moves, zugzwang and
+    defensive moves (its branches are the only ones with quiet
+    alternatives). That is small and within one-seed noise, but it points
+    the same way as G8.
+- **Training.** Forcing's validation RMSE kept improving, with epoch-to-epoch
+  noise of ±4–5: best 238.5 at epoch 13, stopped after epoch 18. Random was
+  best at epoch 13 and stopped after 18. Each run took 80–90 min at 4.3–5
+  min per epoch, holding about 7 GB of graphs in RAM.
+  - G2 Forcing may still be undersold by the shared stopping rule, and the
+    learning rate stays constant (`team_decisions.md` M6).
+- **To do:** seeds 1–2 for both policies, and B3's tuning, before these go
+  in a final table.
+
+### 2026-11-02: G2 caches build in bounded memory
+
+- **Problem.** The first full G2 build (100k training and 30k validation
+  puzzles, Forcing) nearly ran out of memory: 0.7 GB of 24 GB free, with swap
+  in use. It was stopped before anything crashed.
+  - The parts were built and saved in the main process, whose heap kept the
+    freed tensors of earlier parts.
+  - The training cache was loaded (5.3 GB) before the validation parts were
+    built.
+  - Each part's 12 workers were forked from that 11 GB process, and each
+    added about 1 GB of its own.
+- **Fix** (`load_or_build_graphs`): each part is built and saved in a
+  short-lived child process (`_build_cache_part`), so the calling process
+  never holds graphs, and its memory goes back to the system after every
+  part.
+  - A part that fails raises `RuntimeError` and leaves no cache behind (new
+    test).
+  - The child runs PyTorch on one thread. A forked child that inherits an
+    OpenMP thread pool already in use deadlocks in its first parallel
+    region, here the collation before saving. The full test suite hit this,
+    because earlier tests had used PyTorch. The cache test now starts the
+    thread pool first, and it deadlocks without the guard.
+  - Measured with 12 workers: the main process stays at 3.0 GB while parts
+    are built, and at least 15 GB stays free.
+- **Also fixed:** `run.py --graphs` reported a cache's size from its
+  single-file name, so it failed on caches saved in parts. It now adds up
+  the parts.
+- **Sizes:** a 10k-graph G2 part takes about 45 s to build with 12 workers
+  and 0.53 GB on disk (compact storage). The 100k training cache is 5.3 GB,
+  the 30k validation cache 1.6 GB.
 
 ### 2026-11-02: B3's first real runs (seed 0, untuned first-run settings)
 
@@ -162,7 +244,7 @@ baseline.
 
   Tested (they train, and the default model is unchanged: still 2,201,601
   parameters); not run yet.
-### 2026-11-02: baseline B3 implemented (branch `b3-maia2`, not merged yet)
+### 2026-11-02: baseline B3 implemented (on branch `b3-maia2`, merged into `main` 2026-11-02)
 
 - **What landed** (on the branch `b3-maia2`):
   - `tactigraph/maia.py`: the Maia-2 + GRU core of the 2025 contest winner.
@@ -221,6 +303,66 @@ baseline.
 - **Not done yet:** real runs and B3's tuning, after the GNN's core runs. The provisional choices
   (10 positions, constant Elo 1500, auxiliary weight 0.1, learning rates) are
   listed for the team to confirm.
+### 2026-11-02: G2 graphs with branches (on branch `g2-branches`, merged into `main` 2026-11-02)
+
+- **What landed** (on the branch `g2-branches`):
+  - `puzzle_to_graph(row, "g2", branch_policy="forcing" | "random")` adds the
+    proposal's branches: at each solver decision, up to 3 wrong
+    alternatives, each followed by up to 2 opponent replies.
+    - **Forcing:** checks first, then captures by captured value, ties broken
+      in UCI order.
+    - **Random:** the same number of random legal moves, seeded by puzzle ID.
+    - Both exclude the solution and any mating move.
+    - Branch positions have their own rule edges, `alternative`/`reply` move
+      edges, and identity edges to the position they branch from and to s₀.
+  - `run.py --graph g2 [--branches random]`.
+- **Pilot** (5k puzzles, Forcing), mean per graph:
+
+  | | G1 | G2 |
+  |---|---|---|
+  | positions | 5.8 | 19.9 |
+  | piece nodes | 103 | 356 |
+  | edges (with reverses) | 573 | 2,264 |
+  | build time | 3.2 ms | 12.4 ms |
+  | memory | 29 KB | 106 KB |
+
+  67% of connected piece pairs are more than 3 hops apart in G2 (53% in G1).
+- **Memory.** A G2 cache for 100k + 30k puzzles would need about 14 GB at
+  32-bit, and far more while building it in one go. New caches are therefore
+  built in parts of 10k graphs and stored compactly (exact float16 features,
+  int32 indices; converted back when read), which roughly halves memory.
+  Existing G0/G1 caches are unaffected.
+- **How it was checked:**
+  - Fig. 1's branches match a hand derivation.
+    - At s₀: Nf7+, with replies ...Rxf7 and ...Kg8.
+    - At s₂: Nxg8, with replies ...Kxg8 and ...g5.
+  - G2's main line equals G1 exactly. The refactored builder also reproduces
+    6,000 cached G0/G1 graphs bit for bit.
+  - Mating alternatives are never chosen, and Random matches Forcing's
+    counts and is reproducible.
+  - `check_graph` now covers branches (positions, moves, identity links,
+    time steps) and passes for both policies, with mirror invariance, on the
+    5k pilot puzzles (0 failures; Forcing adds 70,148 branch positions,
+    about 14 per puzzle).
+  - **An independent reviewer** re-implemented the branch rules and the
+    branch encoding from the specification alone and found no bug.
+    - Forcing matched exactly at all 32,061 decisions of 16,358 puzzles
+      (62,696 alternatives, 118,982 replies, including checks that capture,
+      underpromotions, en passant, stalemates and mating moves).
+    - The Random checks all passed: same counts, legal, reproducible across
+      processes, uniform.
+    - All 3,910 G2 graphs compared were identical, with branch features,
+      edges and identity links included.
+    - G0/G1 graphs are unchanged from before G2.
+    - Its wording notes are applied, and `describe_graph` now labels branch
+      positions `b<k>@t<t>`.
+- **Open for the team** (`team_decisions.md`): ties are broken by UCI string
+  order, as agreed, but this makes the promotion letters sort b < n < q < r.
+  So underpromotions are picked before the queen promotion (80% of chosen
+  promotions), and alphabetical order favors a-file moves among quiet checks
+  and replies. A chess-aware tie-break (queen first, cheapest piece first)
+  is an option before G2 is cached.
+- **Not done yet:** G2's caches and runs (after the G1/G0/H1/B3 runs).
 
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
 

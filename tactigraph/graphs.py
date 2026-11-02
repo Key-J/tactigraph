@@ -16,6 +16,36 @@ Typical use::
     print(describe_graph(graph))  # every edge in words, e.g. "s0  Qe6 -defends-> Nh6"
     check_graph(graph, row)       # raises if the graph disagrees with the board
 
+Branches (G2)
+-------------
+G2 adds tempting wrong moves. At every solver decision of the main line (s_0,
+s_2, ...), up to ``MAX_ALTERNATIVES`` alternatives are chosen, and each gets
+a branch position (the decision plus the alternative, one time step later)
+followed by up to ``MAX_REPLIES`` positions after the opponent's replies:
+
+* **Forcing** (``branch_policy="forcing"``, the default): at most
+  ``MAX_ALTERNATIVES`` in total, checks first (a check that also captures
+  counts once, as a check), then captures; within each group the higher
+  captured value first (the captured piece's value; en passant = 1), then
+  UCI order, i.e. the alphabetical order of the moves' UCI strings in solver
+  view. Quiet moves (promotions included, unless they check or capture) are
+  never chosen, so a decision can get fewer (or no) alternatives; about 20%
+  of decisions get none under either policy.
+* **Random** (``"random"``): as many alternatives per decision as Forcing
+  picks there (so Random branches only where Forcing does), drawn at random
+  but reproducibly (seeded by a hash of puzzle ID and decision).
+* Both exclude the solution and every move that mates (a mate would be
+  accepted as correct). Replies: checks, then captures, then the other
+  moves, each group in the same order as above.
+
+Branch positions carry ``is_branch`` (node feature and position attribute),
+their own rule edges, a ``move`` edge of type ``alternative`` or ``reply``
+from the position they branch from, and ``identity`` edges from the piece's
+copy there and from its s_0 copy (deduplicated), so any two copies of a piece
+stay within two hops. They are appended after the main line: a G2 graph's
+main-line nodes and edges are exactly the G1 graph. The model is not told
+the order in which alternatives were chosen ("hidden ranks").
+
 Solver view
 -----------
 The solver is the side to move after the setup move. When Black solves, every
@@ -61,9 +91,11 @@ Message-passing relations (all ``piece -> piece``), listed in ``EDGE_TYPES``
     ``move``     the moving piece's copy before a move -> its copy after; one
                  edge per move (for castling, the king's). ``edge_attr`` laid
                  out as ``EDGE_FEATURES["move"]``: move type one-hot
-                 (``solution`` = the solver's move, ``opponent`` = the setup
-                 move or a reply; ``alternative`` and ``reply`` are for G2
-                 branches), capture, captured value, check, mate, and the
+                 (``solution`` = the solver's move on the main line,
+                 ``opponent`` = the setup move or the opponent's move on the
+                 main line; in G2 branches, ``alternative`` = a wrong solver
+                 move and ``reply`` = the opponent's answer to it), capture,
+                 captured value, check, mate, and the
                  material balance (solver minus opponent) after the move.
 
     Plus one ``rev_<name>`` relation for each, which gets its own weights in
@@ -110,11 +142,19 @@ batches directly)::
     loader = DataLoader(graphs, batch_size=128, shuffle=True)
 
 ``run_pilot`` measures sizes, build speed, memory and hop distances
-(``run.py --pilot``). All graphs of a sample are held in memory while they are
-collated: about 15 GB of RAM at the peak for 100k G1 graphs.
+(``run.py --pilot``). G2 graphs are about 3.5 times larger than G1's, so new
+caches with more than ``CACHE_PART_SIZE`` graphs are built and saved in parts
+(``PuzzleGraphParts``), in compact storage (``compact_graph``: exact float16
+features, int32 indices; ``PuzzleGraphs.get`` converts back). The G0/G1
+caches built before this are single files, which still load as before.
 """
 
+import copy
+import hashlib
+import json
+import multiprocessing
 import pickle
+import random
 import time
 from multiprocessing import Pool
 from pathlib import Path
@@ -330,19 +370,37 @@ def track_pieces(boards: list, moves: list) -> list:
         AssertionError: If the tracked squares disagree with a board, which
             would mean a bug in the tracking.
     """
-    occupant = {square: piece_id for piece_id, square in enumerate(chess.SquareSet(boards[0].occupied))}
-    history = [dict(occupant)]
+    history = [{square: piece_id for piece_id, square in enumerate(chess.SquareSet(boards[0].occupied))}]
     for board, move, after in zip(boards, moves, boards[1:]):
-        captured = captured_square(board, move)
-        if captured is not None:
-            del occupant[captured]
-        if board.is_castling(move):
-            rook_from, rook_to = castling_rook_squares(board, move)
-            occupant[rook_to] = occupant.pop(rook_from)
-        occupant[move.to_square] = occupant.pop(move.from_square)
-        assert set(occupant) == set(chess.SquareSet(after.occupied)), f"piece tracking broke at {move.uci()}"
-        history.append(dict(occupant))
+        history.append(advance_occupant(history[-1], board, move, after))
     return history
+
+
+def advance_occupant(occupant: dict, board: chess.Board, move: chess.Move, after: chess.Board) -> dict:
+    """Piece IDs after one move: the step ``track_pieces`` repeats along a line.
+
+    Args:
+        occupant: Square -> piece ID before the move.
+        board: Position before the move.
+        move: The move.
+        after: Position after the move (used to check the result).
+
+    Returns:
+        A new dict, square -> piece ID after the move.
+
+    Raises:
+        AssertionError: If the tracked squares disagree with ``after``.
+    """
+    occupant = dict(occupant)
+    captured = captured_square(board, move)
+    if captured is not None:
+        del occupant[captured]
+    if board.is_castling(move):
+        rook_from, rook_to = castling_rook_squares(board, move)
+        occupant[rook_to] = occupant.pop(rook_from)
+    occupant[move.to_square] = occupant.pop(move.from_square)
+    assert set(occupant) == set(chess.SquareSet(after.occupied)), f"piece tracking broke at {move.uci()}"
+    return occupant
 
 
 def piece_mobility(board: chess.Board, square: int) -> tuple:
@@ -350,8 +408,10 @@ def piece_mobility(board: chess.Board, square: int) -> tuple:
 
     A move is *safe* if, after it, the destination square is not attacked by
     the other side. A move is *checking* if it creates a check: after it, the
-    enemy king is attacked by a piece that did not attack it before (the moved
-    piece itself, or a piece whose line the move opened).
+    enemy king is attacked from a square it was not attacked from before.
+    That is the moved piece on its new square (even if it already gave check
+    from its old one, in the hypothetical position below) or a piece whose
+    line the move opened.
 
     Pieces of the side not to move are counted as if it were their turn (on a
     copy of the board with the turn flipped and no en-passant square). In that
@@ -462,6 +522,189 @@ def material(board: chess.Board, color: bool) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Branches (G2): tempting wrong moves at the solver's decisions
+# ---------------------------------------------------------------------------
+
+# How alternatives are chosen at each solver decision, for G2.
+BRANCH_POLICIES = ("forcing", "random")
+MAX_ALTERNATIVES = 3  # k: alternatives per solver decision
+MAX_REPLIES = 2  # k_r: opponent replies per alternative
+
+
+def _forcing_key(board: chess.Board, move: chess.Move) -> tuple:
+    """Sort key: higher captured value first, then UCI order (the fixed tie-break)."""
+    victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+    value = PIECE_VALUES[victim - 1] if board.is_capture(move) and victim else 0
+    return (-value, move.uci())
+
+
+def _candidate_alternatives(board: chess.Board, solution: chess.Move) -> list:
+    """Legal moves that may serve as wrong alternatives: not the solution, and not mating.
+
+    A move that mates would be accepted as correct by Lichess, so it is not a
+    wrong alternative.
+
+    Args:
+        board: A solver decision position.
+        solution: The solution move from it.
+
+    Returns:
+        The candidate moves, in UCI order.
+    """
+    candidates = []
+    for move in sorted(board.legal_moves, key=lambda m: m.uci()):
+        if move == solution:
+            continue
+        board.push(move)
+        mates = board.is_checkmate()
+        board.pop()
+        if not mates:
+            candidates.append(move)
+    return candidates
+
+
+def forcing_alternatives(board: chess.Board, solution: chess.Move) -> list:
+    """The Forcing policy: at most ``MAX_ALTERNATIVES`` moves in total, checks first, then captures.
+
+    Checks come first (including checks that capture), then captures that do
+    not give check; within each group, higher captured value first, then the
+    alphabetical order of the UCI strings. Quiet moves are never chosen, so a
+    decision may get fewer alternatives (or none).
+
+    Args:
+        board: A solver decision position.
+        solution: The solution move from it (excluded, as are mating moves).
+
+    Returns:
+        The chosen alternative moves.
+    """
+    candidates = _candidate_alternatives(board, solution)
+    checks = sorted((m for m in candidates if board.gives_check(m)), key=lambda m: _forcing_key(board, m))
+    captures = sorted(
+        (m for m in candidates if board.is_capture(m) and not board.gives_check(m)),
+        key=lambda m: _forcing_key(board, m),
+    )
+    return (checks + captures)[:MAX_ALTERNATIVES]
+
+
+def random_alternatives(board: chess.Board, solution: chess.Move, count: int, seed_text: str) -> list:
+    """The Random policy: ``count`` legal alternatives drawn at random, reproducibly.
+
+    Args:
+        board: A solver decision position.
+        solution: The solution move from it (excluded, as are mating moves).
+        count: How many to draw (the Forcing policy's count at the same
+            decision, so both policies give branches of the same size).
+        seed_text: Text the draw is seeded with (puzzle ID and decision), via
+            a stable hash, so caches are reproducible.
+
+    Returns:
+        The chosen moves, in UCI order (their order carries no meaning).
+    """
+    candidates = _candidate_alternatives(board, solution)
+    seed = int.from_bytes(hashlib.blake2b(seed_text.encode(), digest_size=8).digest(), "big")
+    chosen = random.Random(seed).sample(candidates, min(count, len(candidates)))
+    return sorted(chosen, key=lambda m: m.uci())
+
+
+def reply_moves(board: chess.Board) -> list:
+    """The opponent's replies to an alternative: up to ``MAX_REPLIES`` legal moves.
+
+    Checks first, then captures, then the other moves; within each group,
+    higher captured value first, then UCI order.
+
+    Args:
+        board: The position after the alternative (opponent to move).
+
+    Returns:
+        The chosen reply moves (none if the opponent has no legal move).
+    """
+    legal = list(board.legal_moves)
+    checks = sorted((m for m in legal if board.gives_check(m)), key=lambda m: _forcing_key(board, m))
+    captures = sorted(
+        (m for m in legal if board.is_capture(m) and not board.gives_check(m)), key=lambda m: _forcing_key(board, m)
+    )
+    others = sorted((m for m in legal if not board.is_capture(m) and not board.gives_check(m)), key=lambda m: m.uci())
+    return (checks + captures + others)[:MAX_REPLIES]
+
+
+def graph_positions(row, variant: str, branch_policy: str = "forcing") -> dict:
+    """Every position a puzzle's graph contains, how each was reached, and its piece IDs.
+
+    The main line comes first (s_-1, s_0, ..., s_T; only s_-1 and s_0 for
+    G0). For G2, branch positions follow: at each solver decision s_t (in
+    order), each alternative (``forcing_alternatives`` or
+    ``random_alternatives``) gives a position at time step t + 1, followed by
+    the positions after each of its replies (``reply_moves``) at t + 2.
+
+    Args:
+        row: A puzzle row (``PuzzleId``, ``FEN``, ``Moves``).
+        variant: ``"g0"``, ``"g1"`` or ``"g2"``.
+        branch_policy: For G2, ``"forcing"`` or ``"random"``.
+
+    Returns:
+        Dict of aligned lists, one entry per position: ``boards`` (solver
+        view), ``occupants`` (square -> piece ID), ``parents`` (index of the
+        position it was reached from; ``None`` for s_-1), ``moves`` (the move
+        from the parent; ``None`` for s_-1), ``move_types`` (one of
+        ``MOVE_TYPES``), ``time_steps`` and ``is_branch``; plus
+        ``num_main``, the number of main-line positions.
+
+    Raises:
+        ValueError: For an unknown variant or branch policy.
+    """
+    if variant not in GRAPH_VARIANTS:
+        raise ValueError(f"variant must be one of {GRAPH_VARIANTS}, got {variant!r}")
+    if branch_policy not in BRANCH_POLICIES:
+        raise ValueError(f"branch_policy must be one of {BRANCH_POLICIES}, got {branch_policy!r}")
+    boards, moves = solver_view_line(row["FEN"], row["Moves"])
+    if variant == "g0":  # only the setup transition s_-1 -> s_0
+        boards, moves = boards[:2], moves[:1]
+    occupants = track_pieces(boards, moves)
+    num_main = len(boards)
+    positions = {
+        "boards": list(boards),
+        "occupants": occupants,
+        "parents": [None] + list(range(num_main - 1)),
+        "moves": [None] + list(moves),
+        "move_types": [None]
+        + ["solution" if board.turn == chess.WHITE else "opponent" for board in boards[:-1]],
+        "time_steps": list(range(-1, num_main - 1)),
+        "is_branch": [False] * num_main,
+        "num_main": num_main,
+    }
+    if variant != "g2":
+        return positions
+
+    def add(parent: int, move: chess.Move, move_type: str) -> int:
+        """Append the position reached by a move from ``parent``; return its index."""
+        board = positions["boards"][parent]
+        after = board.copy(stack=False)
+        after.push(move)
+        positions["boards"].append(after)
+        positions["occupants"].append(advance_occupant(positions["occupants"][parent], board, move, after))
+        positions["parents"].append(parent)
+        positions["moves"].append(move)
+        positions["move_types"].append(move_type)
+        positions["time_steps"].append(positions["time_steps"][parent] + 1)
+        positions["is_branch"].append(True)
+        return len(positions["boards"]) - 1
+
+    # Solver decisions are the main-line positions from which the solver moves:
+    # s_0, s_2, ... (indices 1, 3, ...), each with its solution move.
+    for decision in range(1, num_main - 1, 2):
+        board, solution = boards[decision], moves[decision]
+        alternatives = forcing_alternatives(board, solution)
+        if branch_policy == "random":
+            alternatives = random_alternatives(board, solution, len(alternatives), f"{row['PuzzleId']}:{decision}")
+        for alternative in alternatives:
+            branch = add(decision, alternative, "alternative")
+            for reply in reply_moves(positions["boards"][branch]):
+                add(branch, reply, "reply")
+    return positions
+
+
+# ---------------------------------------------------------------------------
 # Graph construction
 # ---------------------------------------------------------------------------
 
@@ -504,7 +747,9 @@ def add_reverse_edges(data: HeteroData) -> HeteroData:
     return data
 
 
-def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: bool = True) -> HeteroData:
+def puzzle_to_graph(
+    row, variant: str, mobility: bool = True, with_rule_edges: bool = True, branch_policy: str = "forcing"
+) -> HeteroData:
     """Build the solver-view graph of one puzzle.
 
     Args:
@@ -512,8 +757,9 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: b
             the Lichess columns ``PuzzleId``, ``FEN``, ``Moves`` and
             ``Rating``. The first move in ``Moves`` is the opponent's setup
             move; the rest is the solution.
-        variant: ``"g0"`` (s_-1 and s_0 only) or ``"g1"`` (the whole solution
-            line). ``"g2"`` (branches) is not implemented yet.
+        variant: ``"g0"`` (s_-1 and s_0 only), ``"g1"`` (the whole solution
+            line) or ``"g2"`` (G1 plus branches at the solver's decisions;
+            see ``graph_positions``).
         mobility: Fill the mobility columns (``False`` zeroes them, for the
             ablation without mobility features).
         with_rule_edges: Keep the ``attacks``, ``defends`` and ``xray`` relations.
@@ -521,22 +767,17 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: b
             every node feature stays, including the rule-relation degrees, so
             the model still knows how many pieces each piece attacks or
             defends, just not which ones.
+        branch_policy: For G2, how alternatives are chosen: ``"forcing"``
+            or ``"random"`` (see ``BRANCH_POLICIES``).
 
     Returns:
         A ``HeteroData`` graph following the schema in the module docstring.
 
     Raises:
-        ValueError: For an unknown variant or an illegal move.
-        NotImplementedError: For ``"g2"``.
+        ValueError: For an unknown variant or branch policy, or an illegal move.
     """
-    if variant not in GRAPH_VARIANTS:
-        raise ValueError(f"variant must be one of {GRAPH_VARIANTS}, got {variant!r}")
-    if variant == "g2":
-        raise NotImplementedError("G2 (branches at the solver's decisions) is not implemented yet")
-    boards, moves = solver_view_line(row["FEN"], row["Moves"])
-    if variant == "g0":  # only the setup transition s_-1 -> s_0
-        boards, moves = boards[:2], moves[:1]
-    occupants = track_pieces(boards, moves)
+    positions = graph_positions(row, variant, branch_policy)
+    boards, occupants, num_main = positions["boards"], positions["occupants"], positions["num_main"]
 
     # Nodes: one per piece copy, ordered by position, then square.
     node_of = {}  # (position, piece ID) -> node index
@@ -563,29 +804,41 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: b
                     )
                 )
 
-    # Identity edges: each copy -> the next copy, and the s_0 copy -> every
-    # later copy. s_0 is position 1; its link to position 2 is already the
-    # "next copy" link, so hub links start at position 3 (deduplication).
-    copies = {}  # piece ID -> positions where the piece exists, in order
+    # Identity edges on the main line: each copy -> the next copy, and the s_0
+    # copy -> every later copy. s_0 is position 1; its link to position 2 is
+    # already the "next copy" link, so hub links start at position 3
+    # (deduplication).
+    copies = {}  # piece ID -> main-line positions where the piece exists, in order
     for position, piece_id in node_of:
-        copies.setdefault(piece_id, []).append(position)
-    for piece_id, positions in copies.items():
-        links = list(zip(positions, positions[1:]))
-        if 1 in positions:
-            links += [(1, later) for later in positions if later >= 3]
+        if position < num_main:
+            copies.setdefault(piece_id, []).append(position)
+    for piece_id, piece_positions in copies.items():
+        links = list(zip(piece_positions, piece_positions[1:]))
+        if 1 in piece_positions:
+            links += [(1, later) for later in piece_positions if later >= 3]
         for earlier, later in links:
             pairs["identity"].append((node_of[earlier, piece_id], node_of[later, piece_id]))
             attrs["identity"].append((later - earlier,))
+    # Identity edges into branch positions (G2): from the copy in the position
+    # it branches from, and from the s_0 copy (unless that is the same link).
+    time_steps = positions["time_steps"]
+    for child in range(num_main, len(boards)):
+        parent = positions["parents"][child]
+        for square, piece_id in sorted(occupants[child].items()):
+            for earlier in [parent] if parent == 1 else [parent, 1]:
+                pairs["identity"].append((node_of[earlier, piece_id], node_of[child, piece_id]))
+                attrs["identity"].append((time_steps[child] - time_steps[earlier],))
 
-    # Move edges: the moving piece's copy before the move -> its copy after.
-    for position, (board, move) in enumerate(zip(boards, moves)):
-        after = boards[position + 1]
-        mover = occupants[position][move.from_square]
+    # Move edges: the moving piece's copy before the move -> its copy after,
+    # for every position reached by a move (main line first, then branches).
+    for child in range(1, len(boards)):
+        parent, move = positions["parents"][child], positions["moves"][child]
+        board, after = boards[parent], boards[child]
+        mover = occupants[parent][move.from_square]
         captured = captured_square(board, move)
         captured_value = 0 if captured is None else PIECE_VALUES[board.piece_type_at(captured) - 1]
-        mover_is_solver = board.color_at(move.from_square) == chess.WHITE
-        move_type = MOVE_TYPES.index("solution" if mover_is_solver else "opponent")
-        pairs["move"].append((node_of[position, mover], node_of[position + 1, mover]))
+        move_type = MOVE_TYPES.index(positions["move_types"][child])
+        pairs["move"].append((node_of[parent, mover], node_of[child, mover]))
         attrs["move"].append(
             tuple(float(i == move_type) for i in range(len(MOVE_TYPES)))
             + (
@@ -622,8 +875,8 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: b
             torch.tensor(PIECE_VALUES)[piece_type].unsqueeze(1),
             torch.stack(degrees, dim=1),
             mobility_columns,
-            (position - 1).unsqueeze(1),  # time step: s_-1 is position 0
-            torch.zeros((num_nodes, 1)),  # main line only, so no branch nodes
+            torch.tensor(time_steps)[position].unsqueeze(1),  # s_-1 is -1, s_0 is 0, ...
+            torch.tensor(positions["is_branch"])[position].unsqueeze(1),
         ],
         dim=1,
     ).float()
@@ -632,7 +885,7 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: b
     data = HeteroData()
     data[PIECE].x = x
     data[POSITION].num_nodes = len(boards)
-    data[POSITION].is_branch = torch.zeros(len(boards), dtype=torch.bool)
+    data[POSITION].is_branch = torch.tensor(positions["is_branch"], dtype=torch.bool)
     for rel, (edge_index, edge_attr) in edges.items():
         if rel in RULE_RELATIONS and not with_rule_edges:  # H1: no rule edges (their degrees stay in x)
             edge_index, edge_attr = _edge_tensors([], [], EDGE_DIMS[PIECE, rel, PIECE])
@@ -705,16 +958,36 @@ def describe_graph(data: HeteroData) -> str:
 
             s0  Qe6 -defends-> Nh6  (+3, +0)
             s0 -> s1  Qe6 -move-> Qg8  solution, check, balance +7
+            s0 -> b1@t1  Nh6 -move-> Nf7  alternative, check, ...
+
+        Main-line positions are labelled by time step (``s0``); branch
+        positions of G2 as ``b<k>@t<t>`` (the k-th branch position, at time
+        step t).
     """
     nodes = decode_nodes(data)
+    # Label positions by time step: s<t> on the main line, b<k>@t<t> for the
+    # k-th branch position (G2), so branches are not mistaken for the main line.
+    x = data[PIECE].x
+    step_of, branch_of = {}, {}
+    for i, node in enumerate(nodes):
+        step_of[node[0]] = int(x[i, NODE_SLICES["time_step"]])
+        branch_of[node[0]] = bool(x[i, NODE_SLICES["is_branch"]])
+    label, branches = {}, 0
+    for position in sorted(step_of):
+        if branch_of[position]:
+            branches += 1
+            label[position] = f"b{branches}@t{step_of[position]}"
+        else:
+            label[position] = f"s{step_of[position]}"
     lines = [f"puzzle {data.puzzle_id}, rating {float(data.y):.0f}, {len(nodes)} piece nodes"]
     for rel in RELATIONS:
         edge_index = data[PIECE, rel, PIECE].edge_index
         edge_attr = data[PIECE, rel, PIECE].edge_attr
         lines.append(f"--- {rel} ({edge_index.size(1)} edges)")
         for (source, target), attr in zip(edge_index.t().tolist(), edge_attr.tolist()):
-            s_pos, t_pos = nodes[source][0] - 1, nodes[target][0] - 1  # time steps
-            where = f"s{s_pos}" if s_pos == t_pos else f"s{s_pos} -> s{t_pos}"
+            where = label[nodes[source][0]]
+            if nodes[target][0] != nodes[source][0]:
+                where += f" -> {label[nodes[target][0]]}"
             if rel == "move":
                 kind = MOVE_TYPES[max(range(len(MOVE_TYPES)), key=lambda i: attr[i])]
                 flags = [name for name, i in (("capture", 4), ("check", 6), ("mate", 7)) if attr[i]]
@@ -727,7 +1000,7 @@ def describe_graph(data: HeteroData) -> str:
     return "\n".join(lines)
 
 
-def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
+def check_graph(data: HeteroData, row, with_rule_edges: bool = True, branch_policy: str = "forcing") -> None:
     """Check a built graph against the puzzle's boards; raise on any mismatch.
 
     The checks recompute everything they can from python-chess, independently
@@ -736,12 +1009,14 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
     1. All node and edge types exist with the schema's widths.
     2. Board round trip: the pieces decoded from the node features of each
        position equal the solver-view board, square for square.
-    3. Rule edges stay inside one position; temporal edges go forward in time.
+    3. Rule edges stay inside one position; temporal edges go forward in time
+       (by time step, so also from a decision into its branches).
     4. The degree columns equal the actual rule-edge counts.
     5. Reverse relations are exact flips (offsets negated).
-    6. Move round trip: one move edge per move, from the moving piece's square
-       to its target square, with the right capture flag, captured value,
-       check and mate flags.
+    6. Move round trip: one move edge into every position but s_-1, from the
+       position it was reached from, joining the moving piece's square to its
+       target square, with the right capture flag, captured value, check and
+       mate flags.
     7. Any two copies of one piece are at most two identity hops apart.
     8. Mobility totals, for both sides of every position: the per-piece legal
        and checking moves add up to counts computed for the whole position at
@@ -750,12 +1025,17 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
        Skipped when the mobility columns are all zero.
     9. Rule edges equal ``rule_edges(board)`` for every position, offsets
        included, with no duplicates.
-    10. Identity edges equal the links expected from ``track_pieces`` (each
-        copy to the next one, the s_0 copy to every later one), with the
-        right time gaps; move edges carry the right move type and material
-        balance.
+    10. Identity edges equal the links expected from the piece tracking (on
+        the main line each copy to the next one and the s_0 copy to every
+        later one; into a branch position, from the position it branches from
+        and from s_0), with the right time gaps; move edges carry the right
+        move type and material balance.
     11. The ``value``, ``time_step`` and ``is_branch`` columns, the positions'
         ``is_branch``, ``y`` (the rating) and ``puzzle_id``.
+
+    The positions themselves come from ``graph_positions``, so for G2 the
+    choice of branches is taken as given here; the branch policies have their
+    own tests.
 
     For an H1 graph (``with_rule_edges=False``), checks 4 and 9 instead verify
     that the rule relations are empty and that the degree columns still count
@@ -765,14 +1045,21 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
         data: A graph from ``puzzle_to_graph``.
         row: The puzzle row it was built from.
         with_rule_edges: The ``with_rule_edges`` argument the graph was built with.
+        branch_policy: For a G2 graph, the branch policy it was built with.
 
     Raises:
         AssertionError: Naming the puzzle and the failed check.
     """
     pid = data.puzzle_id
     num_positions = data[POSITION].num_nodes
-    boards, moves = solver_view_line(row["FEN"], row["Moves"])
-    boards, moves = boards[:num_positions], moves[: num_positions - 1]
+    main_line_length = len(row["Moves"].split()) + 1
+    if bool(data[POSITION].is_branch.any()):
+        variant = "g2"
+    else:  # a G2 graph without any branch is identical to G1
+        variant = "g0" if num_positions == 2 < main_line_length else "g1"
+    positions = graph_positions(row, variant, branch_policy)
+    boards, parents, time_steps = positions["boards"], positions["parents"], positions["time_steps"]
+    assert len(boards) == num_positions, f"{pid}: {num_positions} positions, expected {len(boards)}"
     x = data[PIECE].x
     num_nodes = x.size(0)
 
@@ -800,7 +1087,8 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
         if rel in RULE_RELATIONS:
             assert (position[source] == position[target]).all(), f"{pid}: {rel} edge crosses positions"
         else:
-            assert (position[source] < position[target]).all(), f"{pid}: {rel} edge not forward in time"
+            steps = torch.tensor(time_steps)
+            assert (steps[position[source]] < steps[position[target]]).all(), f"{pid}: {rel} not forward in time"
 
     # 4. Degree columns (for H1 graphs, checked against the boards in check 9).
     degrees = x[:, NODE_SLICES["degree"]]
@@ -816,25 +1104,35 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
         assert torch.equal(reverse.edge_index, forward.edge_index.flip(0)), f"{pid}: rev_{rel} index"
         assert torch.equal(reverse.edge_attr, sign * forward.edge_attr), f"{pid}: rev_{rel} attr"
 
-    # 6. Move round trip.
+    # 6. Move round trip: exactly one move edge into every position but s_-1.
+    num_main = positions["num_main"]
     move_index = data[PIECE, "move", PIECE].edge_index
     move_attr = data[PIECE, "move", PIECE].edge_attr
-    assert move_index.size(1) == len(moves), f"{pid}: {move_index.size(1)} move edges for {len(moves)} moves"
+    assert move_index.size(1) == num_positions - 1, f"{pid}: {move_index.size(1)} move edges"
+    reached = set()
     for (source, target), attr in zip(move_index.t().tolist(), move_attr.tolist()):
-        i = nodes[source][0]  # the move leads from position i to i + 1
-        board, move, after = boards[i], moves[i], boards[i + 1]
-        assert nodes[target][0] == i + 1, f"{pid}: move edge skips a position"
-        assert (nodes[source][1], nodes[target][1]) == (move.from_square, move.to_square), f"{pid}: move {i} squares"
-        assert attr[4] == float(board.is_capture(move)), f"{pid}: move {i} capture flag"
+        parent, child = nodes[source][0], nodes[target][0]
+        assert parents[child] == parent and child not in reached, f"{pid}: move edge into position {child}"
+        reached.add(child)
+        board, move, after = boards[parent], positions["moves"][child], boards[child]
+        squares = (nodes[source][1], nodes[target][1])
+        assert squares == (move.from_square, move.to_square), f"{pid}: move {child} squares"
+        assert attr[4] == float(board.is_capture(move)), f"{pid}: move {child} capture flag"
         victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
         value = PIECE_VALUES[victim - 1] if board.is_capture(move) else 0
-        assert attr[5] == value, f"{pid}: move {i} captured value"
-        assert attr[6] == float(after.is_check()) and attr[7] == float(after.is_checkmate()), f"{pid}: move {i} flags"
-        move_type = "solution" if board.color_at(move.from_square) == chess.WHITE else "opponent"
+        assert attr[5] == value, f"{pid}: move {child} captured value"
+        assert attr[6] == float(after.is_check()), f"{pid}: move {child} check flag"
+        assert attr[7] == float(after.is_checkmate()), f"{pid}: move {child} mate flag"
+        solver_moves = board.color_at(move.from_square) == chess.WHITE
+        if child < num_main:  # the main line: the solver's moves are the solution
+            move_type = "solution" if solver_moves else "opponent"
+        else:  # a branch: the solver's wrong alternative, or the opponent's reply to one
+            assert solver_moves == (parent < num_main), f"{pid}: branch move {child} by the wrong side"
+            move_type = "alternative" if parent < num_main else "reply"
         expected_type = [float(name == move_type) for name in MOVE_TYPES]
-        assert attr[: len(MOVE_TYPES)] == expected_type, f"{pid}: move {i} type"
+        assert attr[: len(MOVE_TYPES)] == expected_type, f"{pid}: move {child} type"
         balance = material(after, chess.WHITE) - material(after, chess.BLACK)
-        assert attr[8] == balance, f"{pid}: move {i} material balance"
+        assert attr[8] == balance, f"{pid}: move {child} material balance"
 
     # 7. Copies of a piece within two identity hops. Copies of one piece form
     # a connected component of the identity edges.
@@ -908,15 +1206,22 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
         )
         assert got == expected, f"{pid}: {rel} edges differ from the boards"
 
-    # 10. Identity edges against the piece tracking.
-    occupants = track_pieces(boards, moves)
-    square_of = [{piece_id: square for square, piece_id in occupant.items()} for occupant in occupants]
+    # 10. Identity edges against the piece tracking (a set of expected links,
+    # so a duplicated edge would show as a mismatch).
+    square_of = [{piece_id: square for square, piece_id in occupant.items()} for occupant in positions["occupants"]]
     expected = []
     for piece_id in square_of[0]:
-        present = [p for p in range(len(boards)) if piece_id in square_of[p]]
+        present = [p for p in range(num_main) if piece_id in square_of[p]]
         links = set(zip(present, present[1:])) | {(1, later) for later in present if later >= 3 and 1 in present}
+        for child in range(num_main, num_positions):  # branch positions: from the parent, and from s_0
+            if piece_id in square_of[child]:
+                links |= {(parents[child], child), (1, child)}
         expected += [
-            (node_at[a, square_of[a][piece_id]], node_at[b, square_of[b][piece_id]], (float(b - a),))
+            (
+                node_at[a, square_of[a][piece_id]],
+                node_at[b, square_of[b][piece_id]],
+                (float(time_steps[b] - time_steps[a]),),
+            )
             for a, b in links
         ]
     store = data[PIECE, "identity", PIECE]
@@ -927,10 +1232,11 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
     piece_type = torch.tensor([node[2] for node in nodes])
     values = torch.tensor(PIECE_VALUES, dtype=torch.float)[piece_type - 1]
     assert torch.equal(x[:, NODE_SLICES["value"]].squeeze(1), values), f"{pid}: value column"
-    assert torch.equal(x[:, NODE_SLICES["time_step"]].squeeze(1), (position - 1).float()), f"{pid}: time_step column"
-    assert (x[:, NODE_SLICES["is_branch"]] == 0).all(), f"{pid}: is_branch column"  # G0/G1 have no branches
-    is_branch = data[POSITION].is_branch
-    assert is_branch.shape == (num_positions,) and not is_branch.any(), f"{pid}: positions' is_branch"
+    steps = torch.tensor(time_steps, dtype=torch.float)
+    assert torch.equal(x[:, NODE_SLICES["time_step"]].squeeze(1), steps[position]), f"{pid}: time_step column"
+    branch = torch.tensor(positions["is_branch"])
+    assert torch.equal(x[:, NODE_SLICES["is_branch"]].squeeze(1), branch[position].float()), f"{pid}: is_branch column"
+    assert torch.equal(data[POSITION].is_branch, branch), f"{pid}: positions' is_branch"
     assert float(data.y) == float(row["Rating"]), f"{pid}: y is not the rating"
     assert data.puzzle_id == str(row["PuzzleId"]), f"{pid}: puzzle_id"
 
@@ -948,7 +1254,7 @@ def _build_pickled(job: tuple) -> bytes:
     descriptor, which runs out with tens of thousands of small graphs.
 
     Args:
-        job: ``(row dict, variant, mobility, with_rule_edges)``.
+        job: ``(row dict, variant, mobility, with_rule_edges, branch_policy)``.
 
     Returns:
         ``pickle.dumps`` of the graph.
@@ -957,7 +1263,12 @@ def _build_pickled(job: tuple) -> bytes:
 
 
 def build_graphs(
-    rows: pd.DataFrame, variant: str, mobility: bool = True, processes: int = 1, with_rule_edges: bool = True
+    rows: pd.DataFrame,
+    variant: str,
+    mobility: bool = True,
+    processes: int = 1,
+    with_rule_edges: bool = True,
+    branch_policy: str = "forcing",
 ) -> list:
     """Build the graphs of many puzzles, in parallel if asked.
 
@@ -968,12 +1279,13 @@ def build_graphs(
         mobility: Passed to ``puzzle_to_graph``.
         processes: Worker processes; 1 builds in this process.
         with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
+        branch_policy: Passed to ``puzzle_to_graph`` (G2 only).
 
     Returns:
         List of graphs, in the order of ``rows``.
     """
     records = rows[["PuzzleId", "FEN", "Moves", "Rating"]].to_dict("records")
-    jobs = [(record, variant, mobility, with_rule_edges) for record in records]
+    jobs = [(record, variant, mobility, with_rule_edges, branch_policy) for record in records]
     bar = dict(total=len(jobs), desc=f"building {variant} graphs", unit="graph", mininterval=10)
     if processes > 1:
         with Pool(processes) as pool:
@@ -981,11 +1293,58 @@ def build_graphs(
     return [puzzle_to_graph(*job) for job in tqdm(jobs, **bar)]
 
 
+# Caches with more graphs than this are built and saved in parts of this size,
+# so that building never holds more than one part's graphs in memory.
+CACHE_PART_SIZE = 10_000
+
+
+def compact_graph(data: HeteroData) -> HeteroData:
+    """Store a graph's features as float16 and its edge indices as int32 (in place).
+
+    Every node and edge feature is a small integer (one-hots, counts, board
+    offsets, time steps, piece values, material balance), which float16
+    stores exactly, so this halves a cache's size without changing any value.
+    ``PuzzleGraphs.get`` converts back to float32 and int64. ``y`` (ratings
+    above 2048 are not exact in float16) is left as it is.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+
+    Returns:
+        The same graph object.
+
+    Raises:
+        AssertionError: If a feature is not an integer below 2048 in size,
+            i.e. would not survive the conversion exactly.
+    """
+    x = data[PIECE].x
+    for name, values in [("x", x)] + [(str(et), data[et].edge_attr) for et in EDGE_TYPES]:
+        largest = float(values.abs().max()) if values.numel() else 0.0
+        assert torch.equal(values, values.round()) and largest < 2048, f"{name} is not exactly compactable"
+    data[PIECE].x = x.half()
+    for edge_type in EDGE_TYPES:
+        data[edge_type].edge_attr = data[edge_type].edge_attr.half()
+        data[edge_type].edge_index = data[edge_type].edge_index.int()
+    data[MEMBERSHIP_EDGE].edge_index = data[MEMBERSHIP_EDGE].edge_index.int()
+    return data
+
+
+def _expand_graph(data: HeteroData) -> HeteroData:
+    """Undo ``compact_graph``: float32 features, int64 edge indices (no-op if already so)."""
+    data[PIECE].x = data[PIECE].x.float()
+    for edge_type in EDGE_TYPES:
+        data[edge_type].edge_attr = data[edge_type].edge_attr.float()
+        data[edge_type].edge_index = data[edge_type].edge_index.long()
+    data[MEMBERSHIP_EDGE].edge_index = data[MEMBERSHIP_EDGE].edge_index.long()
+    return data
+
+
 class PuzzleGraphs(InMemoryDataset):
     """Puzzle graphs collated into one block of tensors, loaded from a cache file.
 
-    Indexing returns one ``HeteroData`` graph; the dataset works with PyG's
-    ``DataLoader``. Create caches with ``load_or_build_graphs``.
+    Indexing returns one ``HeteroData`` graph (in float32/int64, whatever the
+    storage); the dataset works with PyG's ``DataLoader``. Create caches with
+    ``load_or_build_graphs``.
 
     Args:
         path: A file written by ``InMemoryDataset.save`` (see
@@ -1001,7 +1360,8 @@ class PuzzleGraphs(InMemoryDataset):
     @property
     def puzzle_ids(self) -> list:
         """The puzzle IDs of the graphs, in dataset order."""
-        return list(self._data.puzzle_id)
+        ids = self._data.puzzle_id
+        return [ids] if isinstance(ids, str) else list(ids)  # a single collated graph keeps a plain string
 
     def get(self, idx: int) -> HeteroData:
         """Return one graph, cut out of the collated tensors on every call.
@@ -1018,18 +1378,59 @@ class PuzzleGraphs(InMemoryDataset):
         Returns:
             The graph as a ``HeteroData``.
         """
-        return separate(cls=self._data.__class__, batch=self._data, idx=idx, slice_dict=self.slices, decrement=False)
+        if self.slices is None:  # PyG stores a one-graph dataset without slices
+            return _expand_graph(copy.copy(self._data))
+        graph = separate(cls=self._data.__class__, batch=self._data, idx=idx, slice_dict=self.slices, decrement=False)
+        return _expand_graph(graph)
+
+    @property
+    def parts(self) -> list:
+        """The collated blocks of graphs (just this dataset; see ``PuzzleGraphParts``)."""
+        return [self]
+
+
+class PuzzleGraphParts(torch.utils.data.ConcatDataset):
+    """A cache saved in several parts (``CACHE_PART_SIZE`` graphs each), read as one dataset.
+
+    Works like ``PuzzleGraphs``: indexing returns one graph, it works with
+    PyG's ``DataLoader``, ``puzzle_ids`` lists the IDs in order, and ``parts``
+    gives the underlying ``PuzzleGraphs`` blocks (for statistics computed
+    over the collated tensors).
+
+    Args:
+        paths: The part files, in order.
+    """
+
+    def __init__(self, paths: list):
+        super().__init__([PuzzleGraphs(path) for path in paths])
+
+    @property
+    def parts(self) -> list:
+        """The ``PuzzleGraphs`` blocks, in order."""
+        return list(self.datasets)
+
+    @property
+    def puzzle_ids(self) -> list:
+        """The puzzle IDs of all graphs, in dataset order."""
+        return [puzzle_id for part in self.datasets for puzzle_id in part.puzzle_ids]
 
 
 def graph_cache_path(
-    split: str, n: int, variant: str, mobility: bool = True, cache_dir=CACHE_DIR, with_rule_edges: bool = True
+    split: str,
+    n: int,
+    variant: str,
+    mobility: bool = True,
+    cache_dir=CACHE_DIR,
+    with_rule_edges: bool = True,
+    branch_policy: str = "forcing",
 ) -> Path:
     """Return where the graphs of one puzzle sample are cached.
 
     The folder name holds the dataset revision, the split version and the
     builder version, so graphs built from other data or by older code are
     never reused; the file name holds the variant, the ablation switches
-    (``_nomob``, ``_norule``), the split and the sample size.
+    (``_nomob``, ``_norule``), the branch policy of G2 graphs (``_random``
+    when it is not the default Forcing), the split and the sample size.
 
     Args:
         split: Split name, e.g. ``"train"``.
@@ -1038,13 +1439,48 @@ def graph_cache_path(
         mobility: Whether the mobility columns are filled.
         cache_dir: Root cache folder.
         with_rule_edges: Whether the rule relations are kept (``False``: H1).
+        branch_policy: G2's branch policy.
 
     Returns:
         Path of the cache file.
     """
     folder = Path(cache_dir) / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}"
     switches = ("" if mobility else "_nomob") + ("" if with_rule_edges else "_norule")
+    switches += f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
     return folder / f"{variant}{switches}_{split}_{n}.pt"
+
+
+def _build_cache_part(
+    rows: pd.DataFrame,
+    part_path: Path,
+    variant: str,
+    mobility: bool,
+    processes: int,
+    with_rule_edges: bool,
+    branch_policy: str,
+) -> None:
+    """Build one part of a graph cache and save it, compacted (run in a child process).
+
+    Called by ``load_or_build_graphs`` in a forked child process that exits
+    afterwards, which returns all of the part's memory to the system. The
+    part is written to a temporary name first and renamed when complete, so
+    an interrupted build never leaves a half-written part.
+
+    Args:
+        rows: The part's puzzles (at most ``CACHE_PART_SIZE``).
+        part_path: Where to save the part.
+        variant, mobility, processes, with_rule_edges, branch_policy: As in
+            ``build_graphs``.
+    """
+    # A forked child must not use the OpenMP thread pool it inherited: if the
+    # parent had already run multi-threaded torch operations, the child's first
+    # parallel region (e.g. collating the part for saving) deadlocks. PyTorch's
+    # DataLoader workers guard against this the same way.
+    torch.set_num_threads(1)
+    graphs = build_graphs(rows, variant, mobility, processes, with_rule_edges, branch_policy)
+    unfinished = part_path.with_suffix(".unfinished")
+    InMemoryDataset.save([compact_graph(graph) for graph in graphs], str(unfinished))
+    unfinished.replace(part_path)
 
 
 def load_or_build_graphs(
@@ -1055,6 +1491,7 @@ def load_or_build_graphs(
     processes: int = 1,
     cache_dir=CACHE_DIR,
     with_rule_edges: bool = True,
+    branch_policy: str = "forcing",
 ) -> PuzzleGraphs:
     """Load a sample's graphs from the cache, building and caching them first if needed.
 
@@ -1066,21 +1503,48 @@ def load_or_build_graphs(
         processes: Worker processes for building.
         cache_dir: Root cache folder.
         with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
+        branch_policy: Passed to ``puzzle_to_graph`` (G2 only).
 
     Returns:
-        The graphs, in the order of ``rows``.
+        The graphs, in the order of ``rows``: a ``PuzzleGraphs`` for a cache
+        in one file, or a ``PuzzleGraphParts`` for one saved in parts.
 
     Raises:
         AssertionError: If a cached file holds other puzzles than ``rows``.
+
+    A cache is one file when it was built in one go (all G0/G1 caches so far);
+    new caches with more than ``CACHE_PART_SIZE`` graphs are built, compacted
+    (``compact_graph``) and saved part by part, with a manifest
+    (``<name>.parts.json``) written last, so a cache is only used once every
+    part exists.
     """
-    path = graph_cache_path(split, len(rows), variant, mobility, cache_dir, with_rule_edges)
-    if not path.exists():
-        graphs = build_graphs(rows, variant, mobility, processes, with_rule_edges)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        unfinished = path.with_suffix(".unfinished")
-        InMemoryDataset.save(graphs, str(unfinished))
-        unfinished.replace(path)  # an interrupted write never leaves a half-written cache
-    dataset = PuzzleGraphs(path)
+    path = graph_cache_path(split, len(rows), variant, mobility, cache_dir, with_rule_edges, branch_policy)
+    manifest = path.with_suffix(".parts.json")
+    if path.exists():
+        dataset = PuzzleGraphs(path)
+    else:
+        if not manifest.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part_paths = []
+            for start in range(0, len(rows), CACHE_PART_SIZE):
+                part_path = path.with_name(f"{path.stem}.part{start // CACHE_PART_SIZE}.pt")
+                if not part_path.exists():
+                    # Each part is built in a short-lived child process, so this
+                    # process never holds graphs. Built in this process, the parts'
+                    # freed tensors stayed in its heap (11 GB after 10 G2 parts),
+                    # and every part's workers were forked from it (23 GB in all
+                    # with 12 workers, 2026-11-02).
+                    part_rows = rows.iloc[start : start + CACHE_PART_SIZE]
+                    args = (part_rows, part_path, variant, mobility, processes, with_rule_edges, branch_policy)
+                    child = multiprocessing.get_context("fork").Process(target=_build_cache_part, args=args)
+                    child.start()
+                    child.join()
+                    if child.exitcode != 0:
+                        raise RuntimeError(f"building {part_path.name} failed (exit code {child.exitcode})")
+                part_paths.append(part_path.name)
+            manifest.write_text(json.dumps({"parts": part_paths, "graphs": len(rows)}) + "\n")
+        part_names = json.loads(manifest.read_text())["parts"]
+        dataset = PuzzleGraphParts([path.parent / name for name in part_names])
     expected = rows["PuzzleId"].astype(str).tolist()
     assert dataset.puzzle_ids == expected, f"{path} holds other puzzles; delete it to rebuild"
     return dataset
@@ -1126,7 +1590,9 @@ def graph_statistics(data: HeteroData) -> dict:
     return stats
 
 
-def run_pilot(rows: pd.DataFrame, variants=("g0", "g1"), processes: int = 1, timing_sample: int = 500) -> pd.DataFrame:
+def run_pilot(
+    rows: pd.DataFrame, variants=("g0", "g1", "g2"), processes: int = 1, timing_sample: int = 500
+) -> pd.DataFrame:
     """Measure graph sizes, build speed, memory and hop distances on a sample.
 
     Args:

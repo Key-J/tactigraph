@@ -78,9 +78,9 @@ order (rows fill in as the project progresses):
 | Step | Command | Writes | Status |
 |---|---|---|---|
 | 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
-| 2. Graphs and pilot | `uv run python run.py --pilot`, then `uv run python run.py --graphs --graph g1` (likewise `g0`) | `results/pilot_graphs.csv`; graph caches in `cache/graphs/` | works: pilot about 1 min; caches about 3.5 min (G1) and 2.5 min (G0) with 12 processes, 3.8 GB and 1.3 GB on disk, peak RAM 15 GB while building G1 |
+| 2. Graphs and pilot | `uv run python run.py --pilot`, then `uv run python run.py --graphs --graph g1` (likewise `g0`; for G2 `--graph g2 --branches forcing`, likewise `random`) | `results/pilot_graphs.csv`; graph caches in `cache/graphs/` | works: pilot about 1 min; caches about 3.5 min (G1) and 2.5 min (G0) with 12 processes, 3.8 GB and 1.3 GB on disk, peak RAM 15 GB while building G1; G2 about 10 min per policy (13 parts of 10k graphs, about 45 s each), 6.9 GB (Forcing) and 7.3 GB (Random) on disk, at least 15 GB of 24 GB RAM free while building |
 | 3. Baselines B1, B2 | `uv run python run.py --model b1`; `--model b2 --tune`, then `--model b2 --seed 0` (1, 2) | `results/preds/b1_seed0.csv`, `results/preds/b2_seed0.csv`, ...; `results/tuning/b2_search.csv`, `b2_best.json` | works: B1 seconds; B2 features about 1.5 min the first time (12 processes), search about 2 min, each seed under 1 min |
-| 4. GNN | `uv run python run.py --model gnn --tune` (search on G1), then `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`, seeds 1 and 2) | `results/tuning/gnn_search.csv`, `results/tuning/gnn_best.json`; `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/` | works: with the tuned settings 12–20 min per run on an RTX 5070 Ti laptop GPU (about 70 s per epoch, early stopping after 10–20 epochs); the search (20 trials) took 4.9 GPU-hours |
+| 4. GNN | `uv run python run.py --model gnn --tune` (search on G1), then `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`, seeds 1 and 2; G2: `--graph g2 --branches forcing`, likewise `random`) | `results/tuning/gnn_search.csv`, `results/tuning/gnn_best.json`; `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/` | works: with the tuned settings 12–20 min per run on an RTX 5070 Ti laptop GPU (about 70 s per epoch, early stopping after 10–20 epochs); the search (20 trials) took 4.9 GPU-hours; a G2 run takes about 4.3 min per epoch and 80–100 min in all, holding about 7 GB of graphs in RAM |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv`, `results/logs/b3_seed0.csv`, `checkpoints/b3_seed0/` | implemented and tested; the first run downloads Maia-2's 280 MB weights into `cache/maia2/`; about 140 s per epoch on an RTX 5070 Ti laptop GPU, about 25 min per run with early stopping |
 | 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 
@@ -169,6 +169,12 @@ so far: `b1`, `b2` and `gnn`.
   training loop as the GNN. Each position of the puzzle's line goes through
   Maia-2 exactly as Maia-2 was trained (from the side to move); the tests in
   `tests/test_maia.py` check this against the `maia2` package itself.
+- **G2** (`--graph g2`) adds branches: tempting wrong moves at the solver's
+  decisions and the opponent's replies to them. `--branches forcing` (the
+  default: checks, then captures) or `--branches random` (the same number of
+  random legal moves); runs are named `g2_seed0` and `g2-random_seed0`. G2
+  graphs are about 3.5 times larger than G1's, so their caches are built and
+  stored in compact parts.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
   many pieces each piece attacks or defends); `nomob` zeroes the mobility

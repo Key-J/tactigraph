@@ -295,27 +295,31 @@ def node_feature_summary(graphs) -> pd.DataFrame:
     the edges themselves only present through the degree columns.
 
     Args:
-        graphs: A ``tactigraph.graphs.PuzzleGraphs`` dataset (collated
-            graphs, e.g. from ``load_or_build_graphs``).
+        graphs: A ``tactigraph.graphs.PuzzleGraphs`` or ``PuzzleGraphParts``
+            dataset (e.g. from ``load_or_build_graphs``).
 
     Returns:
         One row per graph, indexed by puzzle ID, with columns
         ``sum_<feature>`` and ``max_<feature>`` for every name in
         ``NODE_COLUMN_NAMES``.
     """
-    x = graphs._data[PIECE].x  # all graphs' nodes, stacked
-    offsets = graphs.slices[PIECE]["x"]  # node offset of each graph
-    graph_of_node = torch.repeat_interleave(torch.arange(len(offsets) - 1), offsets.diff())
-    main_line = x[:, NODE_SLICES["is_branch"]].squeeze(1) == 0
-    x, graph_of_node = x[main_line], graph_of_node[main_line]
-    num_graphs = len(offsets) - 1
-    sums = torch.zeros(num_graphs, NODE_DIM).index_add_(0, graph_of_node, x)
-    maxima = torch.full((num_graphs, NODE_DIM), float("-inf")).scatter_reduce_(
-        0, graph_of_node.unsqueeze(1).expand_as(x), x, reduce="amax"
-    )
+    blocks = []
+    for part in getattr(graphs, "parts", [graphs]):  # a cache saved in parts has one block per part
+        x = part._data[PIECE].x.float()  # the part's nodes, stacked
+        # node offset of each graph (PyG stores a one-graph block without slices)
+        offsets = part.slices[PIECE]["x"] if part.slices is not None else torch.tensor([0, x.size(0)])
+        graph_of_node = torch.repeat_interleave(torch.arange(len(offsets) - 1), offsets.diff())
+        main_line = x[:, NODE_SLICES["is_branch"]].squeeze(1) == 0
+        x, graph_of_node = x[main_line], graph_of_node[main_line]
+        num_graphs = len(offsets) - 1
+        sums = torch.zeros(num_graphs, NODE_DIM).index_add_(0, graph_of_node, x)
+        maxima = torch.full((num_graphs, NODE_DIM), float("-inf")).scatter_reduce_(
+            0, graph_of_node.unsqueeze(1).expand_as(x), x, reduce="amax"
+        )
+        blocks.append(torch.cat([sums, maxima], dim=1))
     columns = [f"sum_{name}" for name in NODE_COLUMN_NAMES] + [f"max_{name}" for name in NODE_COLUMN_NAMES]
     index = pd.Index(graphs.puzzle_ids, name="PuzzleId")
-    return pd.DataFrame(torch.cat([sums, maxima], dim=1).numpy(), index=index, columns=columns)
+    return pd.DataFrame(torch.cat(blocks).numpy(), index=index, columns=columns)
 
 
 def build_b2_features(rows: pd.DataFrame, split: str, processes: int = 1) -> pd.DataFrame:

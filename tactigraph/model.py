@@ -80,7 +80,8 @@ def feature_statistics(graphs) -> dict:
     standard deviation of 1, so they are only centered.
 
     Args:
-        graphs: A ``tactigraph.graphs.PuzzleGraphs`` dataset (collated).
+        graphs: A ``tactigraph.graphs.PuzzleGraphs`` or ``PuzzleGraphParts``
+            dataset (collated, possibly in compact storage).
 
     Returns:
         Dict with ``"node"`` -> ``(mean [NODE_DIM], std [NODE_DIM])`` and one
@@ -94,10 +95,11 @@ def feature_statistics(graphs) -> dict:
         std = values.std(dim=0)
         return values.mean(dim=0), torch.where(std > 1e-6, std, torch.ones_like(std))
 
-    data = graphs._data  # every graph's tensors, stacked
-    stats = {"node": mean_std(data[PIECE].x)}
+    # every graph's tensors, stacked (a cache saved in parts has one block per part)
+    blocks = [part._data for part in getattr(graphs, "parts", [graphs])]
+    stats = {"node": mean_std(torch.cat([data[PIECE].x.float() for data in blocks]))}
     for edge_type in EDGE_TYPES:
-        stats[edge_type] = mean_std(data[edge_type].edge_attr)
+        stats[edge_type] = mean_std(torch.cat([data[edge_type].edge_attr.float() for data in blocks]))
     return stats
 
 
