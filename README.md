@@ -158,6 +158,12 @@ so far: `b1`, `b2` and `gnn`.
   resumes where it stopped. The winner, `results/tuning/gnn_best.json`, is
   then used by every GNN run, G0 and G1 alike; until it exists, runs use
   `GNN_SETTINGS`.
+- **G2** (`--graph g2`) adds branches: tempting wrong moves at the solver's
+  decisions and the opponent's replies to them. `--branches forcing` (the
+  default: checks, then captures) or `--branches random` (the same number of
+  random legal moves); runs are named `g2_seed0` and `g2-random_seed0`. G2
+  graphs are about 3.5 times larger than G1's, so their caches are built and
+  stored in compact parts.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
   many pieces each piece attacks or defends); `nomob` zeroes the mobility

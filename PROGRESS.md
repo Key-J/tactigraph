@@ -26,6 +26,50 @@ baseline.
 
 ## Log
 
+### 2026-11-02: G2 graphs with branches (branch `g2-branches`, not merged yet)
+
+- **What landed** (on the branch `g2-branches`):
+  - `puzzle_to_graph(row, "g2", branch_policy="forcing" | "random")` adds the
+    proposal's branches: at each solver decision, up to 3 wrong
+    alternatives, each followed by up to 2 opponent replies.
+    - **Forcing:** checks first, then captures by captured value, ties broken
+      in UCI order.
+    - **Random:** the same number of random legal moves, seeded by puzzle ID.
+    - Both exclude the solution and any mating move.
+    - Branch positions have their own rule edges, `alternative`/`reply` move
+      edges, and identity edges to the position they branch from and to s₀.
+  - `run.py --graph g2 [--branches random]`.
+- **Pilot** (5k puzzles, Forcing), mean per graph:
+
+  | | G1 | G2 |
+  |---|---|---|
+  | positions | 5.8 | 19.9 |
+  | piece nodes | 103 | 356 |
+  | edges (with reverses) | 573 | 2,264 |
+  | build time | 3.2 ms | 12.4 ms |
+  | memory | 29 KB | 106 KB |
+
+  67% of connected piece pairs are more than 3 hops apart in G2 (53% in G1).
+- **Memory.** A G2 cache for 100k + 30k puzzles would need about 14 GB at
+  32-bit, and far more while building it in one go. New caches are therefore
+  built in parts of 10k graphs and stored compactly (exact float16 features,
+  int32 indices; converted back when read), which roughly halves memory.
+  Existing G0/G1 caches are unaffected.
+- **How it was checked:**
+  - Fig. 1's branches match a hand derivation.
+    - At s₀: Nf7+, with replies ...Rxf7 and ...Kg8.
+    - At s₂: Nxg8, with replies ...Kxg8 and ...g5.
+  - G2's main line equals G1 exactly. The refactored builder also reproduces
+    6,000 cached G0/G1 graphs bit for bit.
+  - Mating alternatives are never chosen, and Random matches Forcing's
+    counts and is reproducible.
+  - `check_graph` now covers branches (positions, moves, identity links,
+    time steps) and passes for both policies, with mirror invariance, on the
+    5k pilot puzzles.
+  - An independent reviewer re-implemented the branch rules from the
+    specification (results below).
+- **Not done yet:** G2's caches and runs (after the G1/G0/H1/B3 runs).
+
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
 
 - **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has
