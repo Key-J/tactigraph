@@ -78,7 +78,7 @@ order (rows fill in as the project progresses):
 | Step | Command | Writes | Status |
 |---|---|---|---|
 | 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
-| 2. Graphs and pilot | _to be added_ | | not implemented yet |
+| 2. Graphs and pilot | `uv run python run.py --describe <puzzle id>` prints one graph; pilot and cache: _to be added_ | | builder for G0/G1 works and is tested; pilot next |
 | 3. Baselines B1, B2 | `uv run python run.py --model b1` (B2: `--model b2`) | `results/preds/b1_seed0.csv` | B1 works (seconds, CPU); B2 not yet |
 | 4. GNN | `uv run python run.py --model gnn --graph g1 --seed 0` | `results/preds/g1_seed0.csv` | not implemented yet |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
@@ -138,6 +138,21 @@ scores every file in `results/preds/` with `tactigraph/evaluate.py` (RMSE,
 MAE, Spearman's rho, bias, RMSE by 400-point rating band) and averages runs
 that differ only in their seed. Models get wired into `run.py` as they land;
 so far: `b1`.
+
+### Graphs
+
+```python
+from tactigraph.graphs import check_graph, describe_graph, puzzle_to_graph
+
+graph = puzzle_to_graph(train.iloc[0], "g1")  # a PyG HeteroData: pieces x positions
+print(describe_graph(graph))                  # every edge in words, e.g. "s0  Qe6 -defends-> Nh6"
+check_graph(graph, train.iloc[0])             # raises if the graph disagrees with the board
+```
+
+Or from the command line: `uv run python run.py --describe <puzzle id>`
+prints the board (from the solver's side) and every edge. The node and edge
+features are documented at the top of `tactigraph/graphs.py`; every puzzle is
+seen from the solver's side (mirrored when Black solves).
 
 ## Layout
 

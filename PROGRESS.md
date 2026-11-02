@@ -12,7 +12,7 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 - [x] Repo, pinned environment and module skeleton
 - [x] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
   (splits frozen on 2026-11-01)
-- [ ] Graphs: `puzzle_to_graph` for G0 and G1
+- [x] Graphs: `puzzle_to_graph` for G0 and G1 (2026-11-01; G2 branches later)
 - [ ] 5k-puzzle pilot (graph sizes and speed)
 - [ ] Baselines B1 (training mean) and B2 (LightGBM) (B1 done 2026-11-01)
 - [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
@@ -25,6 +25,74 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-01: graph builder for G0 and G1, with tests
+
+- **What landed.** `puzzle_to_graph(row, "g0" | "g1")` in
+  `tactigraph/graphs.py` builds the solver-view graph described in the
+  proposal. The module docstring documents every node and edge feature. The
+  details the team settled on 2026-11-01:
+  - **Solver view.** When Black solves, all boards and moves are mirrored
+    first, so the solver always plays White's pieces up the board. A puzzle
+    and its color-mirrored twin give identical graphs (`side` = 1 marks the
+    solver's pieces).
+  - **Rule edges** (attribute: Δfile, Δrank, target minus source):
+    - `attacks` uses python-chess's attack sets: pins are ignored, pawns attack
+      diagonally, and an attack on the king is a check.
+    - `defends` never points into a king.
+    - `xray` goes from a bishop, rook or queen to the piece right behind the
+      first piece on its line, either color, except the slider's own king.
+  - **Temporal edges** point forward in time:
+    - `identity` links each piece copy to its next copy, plus the s₀ copy to
+      every later copy, deduplicated. Any two copies are at most two hops
+      apart. Castling moves the rook along its identity edge, and a promoted
+      pawn keeps its identity.
+    - `move` has one edge per move (the king's, for castling), carrying the
+      move type, capture, captured value, check, mate and material balance.
+  - **Reverse relations** negate offsets, so attributes always mean target
+    minus source. Move features are copied unchanged.
+  - **New node features: mobility.** Each piece gets its legal, safe and
+    checking moves. Pieces of the side not to move are counted as if it were
+    their turn. `NODE_DIM` is now 35. `puzzle_to_graph(..., mobility=False)`
+    zeroes these columns, for an ablation.
+  - `describe_graph(graph)` lists every edge in words, and
+    `uv run python run.py --describe <puzzle id>` prints the board plus that
+    listing. `check_graph(graph, row)` re-checks a graph against
+    python-chess.
+- **How it was checked** (`tests/test_graphs.py`, `uv run pytest`). Nothing
+  gets cached or trained until all of these pass, and they all pass:
+  1. **The proposal's Fig. 1 puzzle**, completed into a legal puzzle
+     (`5rk1/6pp/4Q2N/8/8/8/6PP/6K1 b`, moves `g8h8 e6g8 f8g8 h6f7`). Every
+     attack, defend and x-ray edge of all five positions is written out by
+     hand in the test, along with the four moves and the identity links.
+     Please check the hand derivation in `FIG1_RULE_EDGES`; the graph matches
+     it exactly.
+  2. **Castling, en passant and promotion**, on small constructed puzzles.
+  3. **On the 5k pilot puzzles, G0 and G1:**
+     - The board rebuilt from the node features equals python-chess's board,
+       square for square.
+     - Every move edge matches its move's squares and flags.
+     - The degree features match the edges, and reverse edges are exact flips.
+     - Copies of a piece are at most two hops apart.
+     - Per-piece legal and checking moves add up to python-chess's totals.
+     - Every mirrored twin gives the identical graph.
+  4. **An independent re-implementation** of attacks, defends and x-rays from
+     plain board geometry, with no python-chess attack tables, produces exactly
+     the builder's edges on all 5k pilot puzzles.
+  5. **Deliberately broken builders are caught:** defending into the king,
+     x-rays into one's own king, no x-rays, mobility counting king captures,
+     no checking moves, and a wrong en-passant capture.
+  6. **Five real puzzles were read edge by edge** against the board. Run
+     `uv run python run.py --describe <id>` to see them:
+     - `nMU7n`: Black castles queenside; the rook follows its identity edge.
+     - `mY0uN`: en passant.
+     - `fZEAu`: promotion, Black to solve.
+     - `8APeC`: a pin, Black to solve.
+     - `4bi4k`: the back-rank x-ray Rd1 through d5 to d8.
+- **Good to know.** Building one G1 graph takes a few milliseconds of
+  python-chess work (the pilot will measure it). G2 raises
+  `NotImplementedError` for now. `make_dummy_graph` follows the new feature
+  layout.
 
 ### 2026-11-01: evaluation code and baseline B1
 

@@ -4,22 +4,71 @@ Each puzzle becomes ONE heterogeneous graph holding every position it involves
 (a "graph of graphs"): the setup transition s_-1 -> s_0, the solution line up
 to s_T, and optionally branches at the solver's decisions.
 
+Typical use::
+
+    from tactigraph.data import load_puzzles, select_puzzles
+    from tactigraph.graphs import check_graph, describe_graph, puzzle_to_graph
+
+    puzzles = load_puzzles()
+    row = select_puzzles(puzzles, "train", n=1).iloc[0]
+    graph = puzzle_to_graph(row, "g1")
+    print(graph)                  # node and edge counts per type
+    print(describe_graph(graph))  # every edge in words, e.g. "s0  Qe6 -defends-> Nh6"
+    check_graph(graph, row)       # raises if the graph disagrees with the board
+
+Solver view
+-----------
+The solver is the side to move after the setup move. When Black solves, every
+board and move is mirrored first (colors swapped, ranks flipped, as python-chess's
+``Board.mirror()`` does), so the solver always plays the White pieces up the
+board. A puzzle and its color-mirrored twin therefore get identical graphs.
+The node feature ``side`` is 1 for the solver's pieces, 0 for the opponent's.
+
 Schema (the contract between ``graphs.py`` and ``model.py``)
 -----------------------------------------------------------
 Node types
     ``"piece"``     one node per piece *copy* (the same physical piece appears
                     once in every position it is on the board). Features
                     ``x`` of width ``NODE_DIM``, laid out as ``NODE_FEATURES``.
-    ``"position"``  one node per board position. No ``x``; carries
-                    ``is_branch`` (bool) so the readout can pool main-line and
-                    branch positions with separate weights.
+                    Nodes are ordered by position, then by square (a1 ... h8).
+    ``"position"``  one node per board position (s_-1, s_0, ..., s_T in
+                    order). No ``x``; carries ``is_branch`` (bool) so the
+                    readout can pool main-line and branch positions with
+                    separate weights.
 
 Message-passing relations (all ``piece -> piece``), listed in ``EDGE_TYPES``
-    Rule edges, inside one position:   ``attacks``, ``defends``, ``xray``
-    Temporal edges, across positions:  ``identity``, ``move``
-    plus one ``rev_<name>`` relation for each, which gets its own weights.
-    Every relation has ``edge_attr`` of width ``EDGE_DIMS[edge_type]``, laid
-    out as ``EDGE_FEATURES``.
+    Rule edges, inside one position; ``edge_attr`` = (delta file, delta rank),
+    target minus source:
+
+    ``attacks``  a piece -> an enemy piece on a square it attacks. Attack sets
+                 are python-chess's: they ignore pins, and pawns attack
+                 diagonally only. An attack on the king is a check.
+    ``defends``  a piece -> a friendly piece on a square it attacks, never
+                 into a king.
+    ``xray``     a bishop, rook or queen -> the piece right behind the first
+                 piece on one of its lines, whatever the colors of the two,
+                 except the slider's own king. This is the geometry of pins,
+                 skewers and discovered attacks.
+
+    Temporal edges, across positions, always pointing forward in time:
+
+    ``identity`` a piece copy -> the same piece's copy in the next position,
+                 and the s_0 copy -> every later copy (deduplicated), so any
+                 two copies of one piece are at most two hops apart.
+                 ``edge_attr`` = time gap. A promoted pawn keeps its
+                 identity; castling moves the rook along its identity edge.
+    ``move``     the moving piece's copy before a move -> its copy after; one
+                 edge per move (for castling, the king's). ``edge_attr`` laid
+                 out as ``EDGE_FEATURES["move"]``: move type one-hot
+                 (``solution`` = the solver's move, ``opponent`` = the setup
+                 move or a reply; ``alternative`` and ``reply`` are for G2
+                 branches), capture, captured value, check, mate, and the
+                 material balance (solver minus opponent) after the move.
+
+    Plus one ``rev_<name>`` relation for each, which gets its own weights in
+    the model. Reverse edges are the forward edges flipped; offset attributes
+    (delta file, delta rank, time gap) are negated so they still mean target
+    minus source, and move attributes are copied unchanged.
 
 Readout relation (NOT message passing), ``MEMBERSHIP_EDGE``
     ``("piece", "in", "position")`` links each piece copy to its position.
@@ -31,19 +80,40 @@ Graph-level attributes
 Every graph contains all node and edge types, even when a relation has no
 edges (``edge_index`` of shape [2, 0]), so graphs always collate into batches.
 
-Read sizes from the constants below instead of hard-coding them: the feature
-layout is provisional until the real builder lands, and the model should
-follow it automatically.
+Node features (``NODE_FEATURES``)
+    piece type (one-hot), side (1 = solver), file and rank (one-hot, solver
+    view), conventional value (pawn 1 ... queen 9, king 0), in- and
+    out-degree under each rule relation, mobility (below), time step of the
+    position (-1 for s_-1, 0 for s_0, ...), and the branch flag.
+
+    Mobility, from ``piece_mobility``: the piece's legal moves, its "safe"
+    legal moves (after the move, the destination is not attacked by the other
+    side) and its checking moves. Pieces of the side not to move are counted
+    as if it were their turn. These counts let the model see trapped pieces,
+    flight squares and checks that the attack edges alone do not show.
+    ``puzzle_to_graph(..., mobility=False)`` fills these columns with zeros
+    (same width), for the "without mobility" ablation.
+
+Read sizes from the constants below instead of hard-coding them; the model
+follows them automatically. ``BUILDER_VERSION`` changes whenever the content of
+the graphs changes, and is part of the cache folder name.
 """
 
+import chess
 import torch
 import torch.nn.functional as F
 from torch_geometric.data import HeteroData
 from torch_geometric.utils import degree
 
+from tactigraph.data import mirror_uci
+
 # Which positions a graph includes: G0 = setup transition only, G1 = G0 plus
 # the solution line, G2 = G1 plus branches at the solver's decisions.
 GRAPH_VARIANTS = ("g0", "g1", "g2")
+
+# Version of the graph content; bump it whenever puzzle_to_graph changes what
+# it produces, so cached graphs from older code are never reused.
+BUILDER_VERSION = 1
 
 PIECE = "piece"
 POSITION = "position"
@@ -58,7 +128,8 @@ EDGE_TYPES = [(PIECE, rel, PIECE) for rel in RELATIONS] + [
 ]
 MEMBERSHIP_EDGE = (PIECE, "in", POSITION)
 
-# Piece types in one-hot order, and their conventional values.
+# Piece types in one-hot order (python-chess numbers them 1..6 in this order),
+# and their conventional values.
 PIECE_TYPES = ("pawn", "knight", "bishop", "rook", "queen", "king")
 PIECE_VALUES = (1, 3, 3, 5, 9, 0)
 
@@ -69,14 +140,28 @@ MOVE_TYPES = ("solution", "opponent", "alternative", "reply")
 NODE_FEATURES = {
     "piece_type": len(PIECE_TYPES),  # one-hot
     "side": 1,  # 1 = solver's piece, 0 = opponent's
-    "file": 8,  # one-hot
-    "rank": 8,  # one-hot
+    "file": 8,  # one-hot, a..h
+    "rank": 8,  # one-hot, 1..8 (solver view)
     "value": 1,
     "degree": 2 * len(RULE_RELATIONS),  # (in, out) for each rule relation
+    "mobility": 3,  # legal moves, safe moves, checking moves
     "time_step": 1,  # -1 for s_-1, 0 for s_0, ...
     "is_branch": 1,  # 1 if the piece's position is off the main line
 }
 NODE_DIM = sum(NODE_FEATURES.values())
+
+
+def _feature_slices(widths: dict) -> dict:
+    """Map each feature name to its column slice, given the widths in order."""
+    slices, start = {}, 0
+    for name, width in widths.items():
+        slices[name] = slice(start, start + width)
+        start += width
+    return slices
+
+
+# Column slice of every node feature, e.g. x[:, NODE_SLICES["mobility"]].
+NODE_SLICES = _feature_slices(NODE_FEATURES)
 
 # Columns of edge_attr per relation, in order: feature name -> width.
 EDGE_FEATURES = {
@@ -100,9 +185,279 @@ EDGE_DIMS = {
     for rel, columns in EDGE_FEATURES.items()
     for prefix in ("", "rev_")
 }
+# Relations whose attribute is an offset (target minus source), negated on the
+# reverse edge; the move attributes are copied unchanged.
+OFFSET_RELATIONS = ("attacks", "defends", "xray", "identity")
+
+# Line directions (delta file, delta rank) of the sliding pieces, for x-rays.
+_ROOK_LINES = ((1, 0), (-1, 0), (0, 1), (0, -1))
+_BISHOP_LINES = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+SLIDER_LINES = {chess.ROOK: _ROOK_LINES, chess.BISHOP: _BISHOP_LINES, chess.QUEEN: _ROOK_LINES + _BISHOP_LINES}
 
 
-def puzzle_to_graph(row, variant: str) -> HeteroData:
+# ---------------------------------------------------------------------------
+# Chess helpers (also used by the B2 baseline, so both see the same features)
+# ---------------------------------------------------------------------------
+
+
+def solver_view_line(fen: str, moves: str) -> tuple:
+    """Replay a puzzle's main line from the solver's side.
+
+    The FEN's side to move plays the setup move; the other side is the
+    solver. When Black solves, the starting board and every move are mirrored
+    so that the solver plays White.
+
+    Args:
+        fen: The puzzle's FEN (the position before the setup move).
+        moves: The puzzle's moves in UCI notation, space-separated: the setup
+            move, then the solution.
+
+    Returns:
+        ``(boards, moves)``: ``boards[0]`` is s_-1, ``boards[1]`` is s_0 and
+        ``boards[t + 1]`` is s_t; ``moves[i]`` (a ``chess.Move``) leads from
+        ``boards[i]`` to ``boards[i + 1]``, so ``moves[0]`` is the setup move.
+        All in solver view.
+
+    Raises:
+        ValueError: If a move is illegal in its position.
+    """
+    board = chess.Board(fen)
+    ucis = moves.split()
+    if board.turn == chess.WHITE:  # White plays the setup move, so Black solves
+        board = board.mirror()
+        ucis = [mirror_uci(uci) for uci in ucis]
+    boards, played = [board.copy(stack=False)], []
+    for uci in ucis:
+        move = chess.Move.from_uci(uci)
+        if not board.is_legal(move):
+            raise ValueError(f"illegal move {uci} in {board.fen()}")
+        board.push(move)
+        boards.append(board.copy(stack=False))
+        played.append(move)
+    return boards, played
+
+
+def castling_rook_squares(board: chess.Board, move: chess.Move) -> tuple:
+    """Return where the rook stands before and after a castling move.
+
+    Args:
+        board: Position before the move.
+        move: A castling move in standard notation (king two squares
+            sideways, e.g. e1g1).
+
+    Returns:
+        ``(from_square, to_square)`` of the rook.
+    """
+    rank = chess.square_rank(move.from_square)
+    if board.is_kingside_castling(move):
+        return chess.square(7, rank), chess.square(5, rank)  # h-file rook to the f-file
+    return chess.square(0, rank), chess.square(3, rank)  # a-file rook to the d-file
+
+
+def captured_square(board: chess.Board, move: chess.Move):
+    """Return the square of the piece a move captures, or ``None``.
+
+    Args:
+        board: Position before the move.
+        move: A legal move in that position.
+
+    Returns:
+        The captured piece's square. For en passant, that is the square the
+        captured pawn stands on, beside the moving pawn, not the target square.
+    """
+    if board.is_en_passant(move):
+        return chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))
+    if board.piece_at(move.to_square) is not None and not board.is_castling(move):
+        return move.to_square
+    return None
+
+
+def track_pieces(boards: list, moves: list) -> list:
+    """Follow each physical piece through a line of positions.
+
+    Every piece of the first position gets an ID (0, 1, ... in square order).
+    A moving piece keeps its ID (a promoted pawn too), a captured piece's ID
+    disappears, and when castling the rook keeps its ID on its new square.
+
+    Args:
+        boards: Positions from ``solver_view_line``.
+        moves: The moves between them.
+
+    Returns:
+        One dict per position mapping each occupied square to the ID of the
+        piece on it.
+
+    Raises:
+        AssertionError: If the tracked squares disagree with a board, which
+            would mean a bug in the tracking.
+    """
+    occupant = {square: piece_id for piece_id, square in enumerate(chess.SquareSet(boards[0].occupied))}
+    history = [dict(occupant)]
+    for board, move, after in zip(boards, moves, boards[1:]):
+        captured = captured_square(board, move)
+        if captured is not None:
+            del occupant[captured]
+        if board.is_castling(move):
+            rook_from, rook_to = castling_rook_squares(board, move)
+            occupant[rook_to] = occupant.pop(rook_from)
+        occupant[move.to_square] = occupant.pop(move.from_square)
+        assert set(occupant) == set(chess.SquareSet(after.occupied)), f"piece tracking broke at {move.uci()}"
+        history.append(dict(occupant))
+    return history
+
+
+def piece_mobility(board: chess.Board, square: int) -> tuple:
+    """Count a piece's legal, safe and checking moves.
+
+    A move is *safe* if, after it, the destination square is not attacked by
+    the other side. Pieces of the side not to move are counted as if it were
+    their turn (on a copy of the board with the turn flipped and no en-passant
+    square). In that hypothetical position the other king may be in check, so
+    "moves" that capture a king are possible there; they are not counted.
+
+    Args:
+        board: A position (not modified; moves are pushed and popped on a
+            copy or undone).
+        square: Square of the piece.
+
+    Returns:
+        ``(legal, safe, checking)`` move counts.
+    """
+    piece = board.piece_at(square)
+    if piece.color == board.turn:
+        view = board
+    else:
+        view = board.copy(stack=False)
+        view.turn = piece.color
+        view.ep_square = None
+    enemy_king = view.king(not piece.color)
+    legal = safe = checking = 0
+    for move in view.generate_legal_moves(from_mask=chess.BB_SQUARES[square]):
+        if move.to_square == enemy_king:
+            continue
+        legal += 1
+        checking += view.gives_check(move)
+        view.push(move)
+        safe += not view.is_attacked_by(view.turn, move.to_square)  # view.turn is now the other side
+        view.pop()
+    return legal, safe, checking
+
+
+def _behind_first_blocker(board: chess.Board, square: int, delta_file: int, delta_rank: int):
+    """Walk from a square along one line; return the second piece met, or ``None``.
+
+    Args:
+        board: The position.
+        square: Start square (the slider's).
+        delta_file: File step of the line (-1, 0 or 1).
+        delta_rank: Rank step of the line (-1, 0 or 1).
+
+    Returns:
+        The square of the piece directly behind the first piece on the line.
+    """
+    file, rank = chess.square_file(square), chess.square_rank(square)
+    seen = 0
+    while True:
+        file, rank = file + delta_file, rank + delta_rank
+        if not (0 <= file < 8 and 0 <= rank < 8):
+            return None
+        target = chess.square(file, rank)
+        if board.piece_at(target) is not None:
+            seen += 1
+            if seen == 2:
+                return target
+
+
+def rule_edges(board: chess.Board) -> dict:
+    """List the attack, defense and x-ray edges of one position.
+
+    See the module docstring for the definitions.
+
+    Args:
+        board: The position (solver view).
+
+    Returns:
+        Dict mapping each name in ``RULE_RELATIONS`` to a list of
+        ``(source square, target square)`` pairs, in square order.
+    """
+    edges = {rel: [] for rel in RULE_RELATIONS}
+    for square in chess.SquareSet(board.occupied):
+        piece = board.piece_at(square)
+        for target in board.attacks(square):
+            other = board.piece_at(target)
+            if other is None:
+                continue
+            if other.color != piece.color:
+                edges["attacks"].append((square, target))
+            elif other.piece_type != chess.KING:  # nothing "defends" a king
+                edges["defends"].append((square, target))
+        for delta_file, delta_rank in SLIDER_LINES.get(piece.piece_type, ()):
+            target = _behind_first_blocker(board, square, delta_file, delta_rank)
+            if target is not None and board.piece_at(target) != chess.Piece(chess.KING, piece.color):
+                edges["xray"].append((square, target))
+    return edges
+
+
+def material(board: chess.Board, color: bool) -> int:
+    """Sum of the conventional piece values of one side (king counts 0).
+
+    Args:
+        board: The position.
+        color: ``chess.WHITE`` (the solver, in solver view) or ``chess.BLACK``.
+
+    Returns:
+        The material total.
+    """
+    return sum(
+        value * len(board.pieces(piece_type, color))
+        for piece_type, value in zip(range(1, 7), PIECE_VALUES)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Graph construction
+# ---------------------------------------------------------------------------
+
+
+def _edge_tensors(pairs: list, attrs: list, width: int) -> tuple:
+    """Turn lists of (source, target) node pairs and attribute rows into tensors.
+
+    Args:
+        pairs: List of ``(source node, target node)``.
+        attrs: List of attribute rows, aligned with ``pairs``.
+        width: Attribute width (used when there are no edges).
+
+    Returns:
+        ``(edge_index, edge_attr)``: long tensor [2, E] and float tensor [E, width].
+    """
+    if not pairs:
+        return torch.empty((2, 0), dtype=torch.long), torch.empty((0, width))
+    return torch.tensor(pairs, dtype=torch.long).t().contiguous(), torch.tensor(attrs, dtype=torch.float)
+
+
+def add_reverse_edges(data: HeteroData) -> HeteroData:
+    """Add the ``rev_<name>`` relation for each of the five forward relations.
+
+    Reverse edges are the forward edges flipped. Offset attributes (delta
+    file, delta rank, time gap) are negated so they still mean target minus
+    source; move attributes are copied unchanged.
+
+    Args:
+        data: A graph that has the forward relations.
+
+    Returns:
+        The same graph object, with the reverse relations added (replacing
+        any that were there).
+    """
+    for rel in RELATIONS:
+        forward = data[PIECE, rel, PIECE]
+        reverse = data[PIECE, f"rev_{rel}", PIECE]
+        reverse.edge_index = forward.edge_index.flip(0)
+        reverse.edge_attr = -forward.edge_attr if rel in OFFSET_RELATIONS else forward.edge_attr.clone()
+    return data
+
+
+def puzzle_to_graph(row, variant: str, mobility: bool = True) -> HeteroData:
     """Build the solver-view graph of one puzzle.
 
     Args:
@@ -110,14 +465,333 @@ def puzzle_to_graph(row, variant: str) -> HeteroData:
             the Lichess columns ``PuzzleId``, ``FEN``, ``Moves`` and
             ``Rating``. The first move in ``Moves`` is the opponent's setup
             move; the rest is the solution.
-        variant: One of ``GRAPH_VARIANTS``.
+        variant: ``"g0"`` (s_-1 and s_0 only) or ``"g1"`` (the whole solution
+            line). ``"g2"`` (branches) is not implemented yet.
+        mobility: Fill the mobility columns (``False`` zeroes them, for the
+            ablation without mobility features).
 
     Returns:
         A ``HeteroData`` graph following the schema in the module docstring.
+
+    Raises:
+        ValueError: For an unknown variant or an illegal move.
+        NotImplementedError: For ``"g2"``.
     """
-    raise NotImplementedError(
-        "puzzle_to_graph is not implemented yet; use make_dummy_graph() meanwhile."
-    )
+    if variant not in GRAPH_VARIANTS:
+        raise ValueError(f"variant must be one of {GRAPH_VARIANTS}, got {variant!r}")
+    if variant == "g2":
+        raise NotImplementedError("G2 (branches at the solver's decisions) is not implemented yet")
+    boards, moves = solver_view_line(row["FEN"], row["Moves"])
+    if variant == "g0":  # only the setup transition s_-1 -> s_0
+        boards, moves = boards[:2], moves[:1]
+    occupants = track_pieces(boards, moves)
+
+    # Nodes: one per piece copy, ordered by position, then square.
+    node_of = {}  # (position, piece ID) -> node index
+    node_position, node_square = [], []
+    for position, occupant in enumerate(occupants):
+        for square, piece_id in sorted(occupant.items()):
+            node_of[position, piece_id] = len(node_position)
+            node_position.append(position)
+            node_square.append(square)
+    num_nodes = len(node_position)
+
+    pairs = {rel: [] for rel in RELATIONS}
+    attrs = {rel: [] for rel in RELATIONS}
+
+    # Rule edges, position by position, with the board offset as attribute.
+    for position, (board, occupant) in enumerate(zip(boards, occupants)):
+        for rel, square_pairs in rule_edges(board).items():
+            for source, target in square_pairs:
+                pairs[rel].append((node_of[position, occupant[source]], node_of[position, occupant[target]]))
+                attrs[rel].append(
+                    (
+                        chess.square_file(target) - chess.square_file(source),
+                        chess.square_rank(target) - chess.square_rank(source),
+                    )
+                )
+
+    # Identity edges: each copy -> the next copy, and the s_0 copy -> every
+    # later copy. s_0 is position 1; its link to position 2 is already the
+    # "next copy" link, so hub links start at position 3 (deduplication).
+    copies = {}  # piece ID -> positions where the piece exists, in order
+    for position, piece_id in node_of:
+        copies.setdefault(piece_id, []).append(position)
+    for piece_id, positions in copies.items():
+        links = list(zip(positions, positions[1:]))
+        if 1 in positions:
+            links += [(1, later) for later in positions if later >= 3]
+        for earlier, later in links:
+            pairs["identity"].append((node_of[earlier, piece_id], node_of[later, piece_id]))
+            attrs["identity"].append((later - earlier,))
+
+    # Move edges: the moving piece's copy before the move -> its copy after.
+    for position, (board, move) in enumerate(zip(boards, moves)):
+        after = boards[position + 1]
+        mover = occupants[position][move.from_square]
+        captured = captured_square(board, move)
+        captured_value = 0 if captured is None else PIECE_VALUES[board.piece_type_at(captured) - 1]
+        mover_is_solver = board.color_at(move.from_square) == chess.WHITE
+        move_type = MOVE_TYPES.index("solution" if mover_is_solver else "opponent")
+        pairs["move"].append((node_of[position, mover], node_of[position + 1, mover]))
+        attrs["move"].append(
+            tuple(float(i == move_type) for i in range(len(MOVE_TYPES)))
+            + (
+                float(captured is not None),
+                captured_value,
+                float(after.is_check()),
+                float(after.is_checkmate()),
+                material(after, chess.WHITE) - material(after, chess.BLACK),
+            )
+        )
+
+    edges = {rel: _edge_tensors(pairs[rel], attrs[rel], EDGE_DIMS[PIECE, rel, PIECE]) for rel in RELATIONS}
+
+    # Node features, in NODE_FEATURES order.
+    node_piece = [boards[p].piece_at(s) for p, s in zip(node_position, node_square)]
+    piece_type = torch.tensor([piece.piece_type - 1 for piece in node_piece])
+    square = torch.tensor(node_square)
+    position = torch.tensor(node_position)
+    degrees = []
+    for rel in RULE_RELATIONS:
+        source, target = edges[rel][0]
+        degrees += [degree(target, num_nodes), degree(source, num_nodes)]  # in, out
+    if mobility:
+        moves_per_node = [piece_mobility(boards[p], s) for p, s in zip(node_position, node_square)]
+        mobility_columns = torch.tensor(moves_per_node, dtype=torch.float)
+    else:
+        mobility_columns = torch.zeros((num_nodes, NODE_FEATURES["mobility"]))
+    x = torch.cat(
+        [
+            F.one_hot(piece_type, len(PIECE_TYPES)),
+            torch.tensor([piece.color == chess.WHITE for piece in node_piece]).unsqueeze(1),
+            F.one_hot(square % 8, 8),  # file
+            F.one_hot(square // 8, 8),  # rank
+            torch.tensor(PIECE_VALUES)[piece_type].unsqueeze(1),
+            torch.stack(degrees, dim=1),
+            mobility_columns,
+            (position - 1).unsqueeze(1),  # time step: s_-1 is position 0
+            torch.zeros((num_nodes, 1)),  # main line only, so no branch nodes
+        ],
+        dim=1,
+    ).float()
+    assert x.size(1) == NODE_DIM, "x no longer matches NODE_FEATURES"
+
+    data = HeteroData()
+    data[PIECE].x = x
+    data[POSITION].num_nodes = len(boards)
+    data[POSITION].is_branch = torch.zeros(len(boards), dtype=torch.bool)
+    for rel, (edge_index, edge_attr) in edges.items():
+        data[PIECE, rel, PIECE].edge_index = edge_index
+        data[PIECE, rel, PIECE].edge_attr = edge_attr
+    add_reverse_edges(data)
+    data[MEMBERSHIP_EDGE].edge_index = torch.stack([torch.arange(num_nodes), position])
+    data.y = torch.tensor([float(row["Rating"])])
+    data.puzzle_id = str(row["PuzzleId"])
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Inspection and checks
+# ---------------------------------------------------------------------------
+
+
+def decode_nodes(data: HeteroData) -> list:
+    """Read each piece node's identity back from its features.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+
+    Returns:
+        One tuple per node: ``(position index, square, piece type, is_solver)``,
+        with the position index from the membership edges (0 = s_-1), the
+        square as a python-chess square (solver view) and the piece type as
+        a python-chess piece type (1 = pawn ... 6 = king).
+    """
+    x = data[PIECE].x
+    piece_type = x[:, NODE_SLICES["piece_type"]].argmax(1) + 1
+    file = x[:, NODE_SLICES["file"]].argmax(1)
+    rank = x[:, NODE_SLICES["rank"]].argmax(1)
+    side = x[:, NODE_SLICES["side"]].squeeze(1)
+    position = torch.empty(x.size(0), dtype=torch.long)
+    node, owner = data[MEMBERSHIP_EDGE].edge_index
+    position[node] = owner
+    return [
+        (int(p), int(r) * 8 + int(f), int(t), bool(s))
+        for p, f, r, t, s in zip(position, file, rank, piece_type, side)
+    ]
+
+
+def node_name(node: tuple) -> str:
+    """Short readable name of a decoded node, e.g. ``"Qe6"`` (solver) or ``"rf8"`` (opponent).
+
+    Args:
+        node: A tuple from ``decode_nodes``.
+
+    Returns:
+        Piece letter (upper case for the solver, lower case for the opponent)
+        followed by the square in solver view.
+    """
+    _, square, piece_type, is_solver = node
+    letter = chess.piece_symbol(piece_type)
+    return (letter.upper() if is_solver else letter) + chess.square_name(square)
+
+
+def describe_graph(data: HeteroData) -> str:
+    """List every forward edge of a graph in words, position by position.
+
+    Meant for checking a graph by eye and for illustrations. Squares are in
+    solver view; upper-case pieces are the solver's.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+
+    Returns:
+        A multi-line string, e.g.::
+
+            s0  Qe6 -defends-> Nh6  (+3, +0)
+            s0 -> s1  Qe6 -move-> Qg8  solution, check, balance +7
+    """
+    nodes = decode_nodes(data)
+    lines = [f"puzzle {data.puzzle_id}, rating {float(data.y):.0f}, {len(nodes)} piece nodes"]
+    for rel in RELATIONS:
+        edge_index = data[PIECE, rel, PIECE].edge_index
+        edge_attr = data[PIECE, rel, PIECE].edge_attr
+        lines.append(f"--- {rel} ({edge_index.size(1)} edges)")
+        for (source, target), attr in zip(edge_index.t().tolist(), edge_attr.tolist()):
+            s_pos, t_pos = nodes[source][0] - 1, nodes[target][0] - 1  # time steps
+            where = f"s{s_pos}" if s_pos == t_pos else f"s{s_pos} -> s{t_pos}"
+            if rel == "move":
+                kind = MOVE_TYPES[max(range(len(MOVE_TYPES)), key=lambda i: attr[i])]
+                flags = [name for name, i in (("capture", 4), ("check", 6), ("mate", 7)) if attr[i]]
+                extra = ", ".join([kind] + flags) + f", captured value {attr[5]:g}, balance {attr[8]:+g}"
+            elif rel == "identity":
+                extra = f"gap {attr[0]:g}"
+            else:
+                extra = f"({attr[0]:+g}, {attr[1]:+g})"
+            lines.append(f"{where:>9}  {node_name(nodes[source])} -{rel}-> {node_name(nodes[target])}  {extra}")
+    return "\n".join(lines)
+
+
+def check_graph(data: HeteroData, row) -> None:
+    """Check a built graph against the puzzle's boards; raise on any mismatch.
+
+    The checks recompute everything they can from python-chess, independently
+    of the node and edge order:
+
+    1. All node and edge types exist with the schema's widths.
+    2. Board round trip: the pieces decoded from the node features of each
+       position equal the solver-view board, square for square.
+    3. Rule edges stay inside one position; temporal edges go forward in time.
+    4. The degree columns equal the actual rule-edge counts.
+    5. Reverse relations are exact flips (offsets negated).
+    6. Move round trip: one move edge per move, from the moving piece's square
+       to its target square, with the right capture flag, captured value,
+       check and mate flags.
+    7. Any two copies of one piece are at most two identity hops apart.
+    8. Mobility totals: for the side to move, the per-piece legal and checking
+       moves add up to python-chess's counts for the whole position (skipped
+       when the mobility columns are all zero).
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+        row: The puzzle row it was built from.
+
+    Raises:
+        AssertionError: Naming the puzzle and the failed check.
+    """
+    pid = data.puzzle_id
+    num_positions = data[POSITION].num_nodes
+    boards, moves = solver_view_line(row["FEN"], row["Moves"])
+    boards, moves = boards[:num_positions], moves[: num_positions - 1]
+    x = data[PIECE].x
+    num_nodes = x.size(0)
+
+    # 1. Types and widths.
+    assert x.size(1) == NODE_DIM, f"{pid}: x has {x.size(1)} columns"
+    for edge_type in EDGE_TYPES:
+        store = data[edge_type]
+        assert store.edge_index.size(0) == 2, f"{pid}: {edge_type} edge_index shape"
+        assert store.edge_attr.size() == (store.edge_index.size(1), EDGE_DIMS[edge_type]), f"{pid}: {edge_type} attr"
+
+    # 2. Board round trip.
+    nodes = decode_nodes(data)
+    for position, board in enumerate(boards):
+        decoded = {square: (piece_type, is_solver) for p, square, piece_type, is_solver in nodes if p == position}
+        expected = {
+            square: (piece.piece_type, piece.color == chess.WHITE) for square, piece in board.piece_map().items()
+        }
+        assert decoded == expected, f"{pid}: pieces of position {position} differ from the board"
+
+    position = torch.tensor([node[0] for node in nodes])
+    # 3. Rule edges inside one position, temporal edges forward in time.
+    for rel in RELATIONS:
+        source, target = data[PIECE, rel, PIECE].edge_index
+        assert (source != target).all(), f"{pid}: {rel} self-loop"
+        if rel in RULE_RELATIONS:
+            assert (position[source] == position[target]).all(), f"{pid}: {rel} edge crosses positions"
+        else:
+            assert (position[source] < position[target]).all(), f"{pid}: {rel} edge not forward in time"
+
+    # 4. Degree columns.
+    degrees = x[:, NODE_SLICES["degree"]]
+    for i, rel in enumerate(RULE_RELATIONS):
+        source, target = data[PIECE, rel, PIECE].edge_index
+        assert torch.equal(degrees[:, 2 * i], degree(target, num_nodes)), f"{pid}: {rel} in-degree"
+        assert torch.equal(degrees[:, 2 * i + 1], degree(source, num_nodes)), f"{pid}: {rel} out-degree"
+
+    # 5. Reverse relations.
+    for rel in RELATIONS:
+        forward, reverse = data[PIECE, rel, PIECE], data[PIECE, f"rev_{rel}", PIECE]
+        sign = -1 if rel in OFFSET_RELATIONS else 1
+        assert torch.equal(reverse.edge_index, forward.edge_index.flip(0)), f"{pid}: rev_{rel} index"
+        assert torch.equal(reverse.edge_attr, sign * forward.edge_attr), f"{pid}: rev_{rel} attr"
+
+    # 6. Move round trip.
+    move_index = data[PIECE, "move", PIECE].edge_index
+    move_attr = data[PIECE, "move", PIECE].edge_attr
+    assert move_index.size(1) == len(moves), f"{pid}: {move_index.size(1)} move edges for {len(moves)} moves"
+    for (source, target), attr in zip(move_index.t().tolist(), move_attr.tolist()):
+        i = nodes[source][0]  # the move leads from position i to i + 1
+        board, move, after = boards[i], moves[i], boards[i + 1]
+        assert nodes[target][0] == i + 1, f"{pid}: move edge skips a position"
+        assert (nodes[source][1], nodes[target][1]) == (move.from_square, move.to_square), f"{pid}: move {i} squares"
+        assert attr[4] == float(board.is_capture(move)), f"{pid}: move {i} capture flag"
+        victim = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+        value = PIECE_VALUES[victim - 1] if board.is_capture(move) else 0
+        assert attr[5] == value, f"{pid}: move {i} captured value"
+        assert attr[6] == float(after.is_check()) and attr[7] == float(after.is_checkmate()), f"{pid}: move {i} flags"
+
+    # 7. Copies of a piece within two identity hops. Copies of one piece form
+    # a connected component of the identity edges.
+    source, target = data[PIECE, "identity", PIECE].edge_index.tolist()
+    neighbors = {node: set() for node in range(num_nodes)}
+    for s, t in zip(source, target):
+        neighbors[s].add(t)
+        neighbors[t].add(s)
+    for node in range(num_nodes):
+        two_hops = set(neighbors[node]).union(*(neighbors[n] for n in neighbors[node]))
+        component, frontier = {node}, [node]
+        while frontier:
+            current = frontier.pop()
+            for n in neighbors[current] - component:
+                component.add(n)
+                frontier.append(n)
+        assert component - {node} <= two_hops, f"{pid}: a copy of node {node} is more than two hops away"
+
+    # 8. Mobility totals for the side to move.
+    mobility = x[:, NODE_SLICES["mobility"]]
+    if mobility.abs().sum() > 0:
+        for p, board in enumerate(boards):
+            mine = (position == p) & (x[:, NODE_SLICES["side"]].squeeze(1) == float(board.turn == chess.WHITE))
+            legal = list(board.legal_moves)
+            assert mobility[mine, 0].sum() == len(legal), f"{pid}: legal-move total at position {p}"
+            assert mobility[mine, 2].sum() == sum(board.gives_check(m) for m in legal), f"{pid}: checks at {p}"
+
+
+# ---------------------------------------------------------------------------
+# Random graphs with the real schema (for building the model before the data)
+# ---------------------------------------------------------------------------
 
 
 def _sample_piece_in(position_ids, first_piece, pieces_per_position, generator):
@@ -139,13 +813,13 @@ def _sample_piece_in(position_ids, first_piece, pieces_per_position, generator):
 
 
 def make_dummy_graph(variant: str = "g1", seed: int | None = None) -> HeteroData:
-    """Return a random graph with the real schema, for building the model early.
+    """Return a random graph with the real schema, for testing the model.
 
     The content is noise, but the structure matches what ``puzzle_to_graph``
-    will produce: the same node and edge types, feature widths and dtypes,
-    rule edges that stay inside one position, temporal edges that cross
-    positions, and branch positions only for ``"g2"`` (where a graph may still
-    have none, so the "no branches" path of the readout gets exercised).
+    produces: the same node and edge types, feature widths and dtypes, rule
+    edges that stay inside one position, temporal edges that cross positions,
+    and branch positions only for ``"g2"`` (where a graph may still have none,
+    so the "no branches" path of the readout gets exercised).
 
     Args:
         variant: One of ``GRAPH_VARIANTS``; controls how many positions exist.
@@ -194,14 +868,16 @@ def make_dummy_graph(variant: str = "g1", seed: int | None = None) -> HeteroData
         offset = torch.stack([file[dst] - file[src], rank[dst] - rank[src]], dim=1)
         edges[rel] = (edge_index, offset.float())
 
-    # Identity edges join copies of a piece in two different positions; their
-    # attribute is the time gap between those positions.
+    # Identity edges join copies of a piece in two different positions,
+    # pointing forward in time; their attribute is the time gap.
     src = torch.randint(0, num_pieces, (num_pieces,), generator=gen)
     other = torch.randint(0, num_positions, (num_pieces,), generator=gen)
     dst = _sample_piece_in(other, first_piece, pieces_per_position, gen)
-    keep = position[src] != position[dst]
+    keep = time_step[position[src]] != time_step[position[dst]]
     src, dst = src[keep], dst[keep]
-    time_gap = (time_step[position[dst]] - time_step[position[src]]).abs()
+    forward = time_step[position[dst]] > time_step[position[src]]
+    src, dst = torch.where(forward, src, dst), torch.where(forward, dst, src)
+    time_gap = time_step[position[dst]] - time_step[position[src]]
     edges["identity"] = (torch.stack([src, dst]), time_gap.unsqueeze(1))
 
     # Move edges: one per position after the first, from a piece in the parent
@@ -241,6 +917,7 @@ def make_dummy_graph(variant: str = "g1", seed: int | None = None) -> HeteroData
             F.one_hot(rank, 8),
             torch.tensor(PIECE_VALUES)[piece_type].unsqueeze(1),
             torch.stack(degrees, dim=1),
+            torch.randint(0, 15, (num_pieces, NODE_FEATURES["mobility"]), generator=gen),
             time_step[position].unsqueeze(1),
             is_branch[position].unsqueeze(1),
         ],
@@ -256,8 +933,7 @@ def make_dummy_graph(variant: str = "g1", seed: int | None = None) -> HeteroData
         assert edge_attr.size(1) == EDGE_DIMS[PIECE, rel, PIECE], f"{rel} edge_attr no longer matches EDGE_FEATURES"
         data[PIECE, rel, PIECE].edge_index = edge_index
         data[PIECE, rel, PIECE].edge_attr = edge_attr
-        data[PIECE, f"rev_{rel}", PIECE].edge_index = edge_index.flip(0)
-        data[PIECE, f"rev_{rel}", PIECE].edge_attr = edge_attr
+    add_reverse_edges(data)
     data[MEMBERSHIP_EDGE].edge_index = torch.stack([torch.arange(num_pieces), position])
     data.y = 400 + 2950 * torch.rand(1, generator=gen)  # ratings span 400-3,350
     data.puzzle_id = "dummy" if seed is None else f"dummy{seed}"

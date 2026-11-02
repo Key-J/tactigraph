@@ -3,6 +3,7 @@
 Examples::
 
     uv run python run.py --data                    # download, build the splits
+    uv run python run.py --describe 00sHx          # print one puzzle's graph in words
     uv run python run.py --model b1                # baseline B1
     uv run python run.py --evaluate                # score every prediction file
     uv run python run.py --model gnn --graph g1 --seed 0
@@ -51,14 +52,19 @@ def parse_args(argv=None) -> argparse.Namespace:
         argv: Argument list to parse; ``None`` reads ``sys.argv``.
 
     Returns:
-        The parsed options: ``data``, ``evaluate``, ``model``, ``graph``,
-        ``seed`` and ``workers``.
+        The parsed options: ``data``, ``describe``, ``evaluate``, ``model``,
+        ``graph``, ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
         "--data",
         action="store_true",
         help="only prepare the data: download, build the splits, report split sizes and rating histograms",
+    )
+    parser.add_argument(
+        "--describe",
+        metavar="PUZZLE_ID",
+        help="print the graph of one puzzle (variant from --graph) edge by edge, for checking it by eye",
     )
     parser.add_argument(
         "--evaluate",
@@ -87,8 +93,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="processes for CPU-bound steps (default: half the cores)",
     )
     args = parser.parse_args(argv)
-    if not (args.data or args.evaluate) and args.model is None:
-        parser.error("choose a model with --model, or use --data or --evaluate")
+    if not (args.data or args.evaluate or args.describe) and args.model is None:
+        parser.error("choose a model with --model, or use --data, --describe or --evaluate")
     return args
 
 
@@ -121,6 +127,35 @@ def prepare_data(workers: int) -> None:
     summary.to_csv(RESULTS_DIR / "data_split_sizes.csv")
     plot_rating_histograms(puzzles, RESULTS_DIR / "data_rating_histograms.png")
     print(f"split sizes and rating histograms -> {RESULTS_DIR}")
+
+
+def describe_puzzle(puzzle_id: str, variant: str) -> None:
+    """Print one puzzle's board and its graph, edge by edge.
+
+    The board is shown from the solver's side (upper case = solver), as the
+    graph sees it. Useful for checking the graph construction by eye.
+
+    Args:
+        puzzle_id: A Lichess puzzle ID, e.g. ``"00sHx"``.
+        variant: Graph variant, ``"g0"`` or ``"g1"``.
+    """
+    import chess  # local imports: tactigraph.graphs loads torch (slow)
+
+    from tactigraph.graphs import check_graph, describe_graph, puzzle_to_graph
+
+    puzzles = load_puzzles()
+    matches = puzzles[puzzles["PuzzleId"] == puzzle_id]
+    if matches.empty:
+        raise SystemExit(f"no puzzle with ID {puzzle_id!r}")
+    row = matches.iloc[0]
+    board = chess.Board(row["FEN"])
+    black_solves = board.turn == chess.WHITE  # the FEN's side to move plays the setup move
+    print(f"{puzzle_id}: rating {row['Rating']}, split {row['split']}, moves {row['Moves']}")
+    print(f"solver: {'Black, so the board is mirrored' if black_solves else 'White'}; s_-1 from the solver's side:")
+    print(board.mirror() if black_solves else board)
+    graph = puzzle_to_graph(row, variant)
+    check_graph(graph, row)
+    print(describe_graph(graph))
 
 
 def load_samples(workers: int) -> tuple:
@@ -183,6 +218,9 @@ def main(argv=None) -> None:
         return
     if args.evaluate:
         evaluate_all(args.workers)
+        return
+    if args.describe:
+        describe_puzzle(args.describe, args.graph)
         return
     run_name = get_run_name(args)
     preds_path = PREDS_DIR / f"{run_name}.csv"
