@@ -79,10 +79,10 @@ order (rows fill in as the project progresses):
 |---|---|---|---|
 | 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
 | 2. Graphs and pilot | _to be added_ | | not implemented yet |
-| 3. Baselines B1, B2 | `uv run python run.py --model b1 --seed 0` (likewise `b2`) | `results/preds/b1_seed0.csv` | not implemented yet |
+| 3. Baselines B1, B2 | `uv run python run.py --model b1` (B2: `--model b2`) | `results/preds/b1_seed0.csv` | B1 works (seconds, CPU); B2 not yet |
 | 4. GNN | `uv run python run.py --model gnn --graph g1 --seed 0` | `results/preds/g1_seed0.csv` | not implemented yet |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
-| 6. Metrics, tables, figures | _to be added_ | `results/` | not implemented yet |
+| 6. Metrics, tables, figures | `uv run python run.py --evaluate` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv` | works on the validation subsample; test-set scoring comes at the end |
 
 Hardware, run times and the exact list of runs behind each table will be added
 here as the experiments land.
@@ -126,10 +126,18 @@ uv run python run.py --model gnn --graph g1 --seed 0
 ```
 
 `--model` is one of `b1`, `b2`, `b3`, `b3-scratch`, `gnn`; `--graph` is one of
-`g0`, `g1`, `g2`. Each run writes its predictions to
-`results/preds/<run name>.csv` (columns `puzzle_id, y_pred`), and the
-evaluation step scores those files. Apart from `--data`, the entry point only
-parses its options so far; models get wired in as they land.
+`g0`, `g1`, `g2`. Each run trains on the 100k training sample and writes its
+predictions for the 30k validation subsample to
+`results/preds/<run name>.csv` (columns `puzzle_id, y_pred`). Then
+
+```bash
+uv run python run.py --evaluate
+```
+
+scores every file in `results/preds/` with `tactigraph/evaluate.py` (RMSE,
+MAE, Spearman's rho, bias, RMSE by 400-point rating band) and averages runs
+that differ only in their seed. Models get wired into `run.py` as they land;
+so far: `b1`.
 
 ## Layout
 
@@ -164,6 +172,7 @@ tactigraph/
 │   ├── baselines.py    # B1 (training mean), B2 (features + LightGBM)
 │   ├── maia.py         # B3 (Maia-2 + GRU, fine-tuned and from scratch)
 │   └── evaluate.py     # metrics from prediction CSVs only
+├── tests/             # pytest checks: `uv run pytest`
 ├── run.py             # entry point: data preparation and every experiment
 ├── results/           # metric CSVs, prediction CSVs, figures
 ├── scratch/           # personal scratch space, never committed
@@ -212,6 +221,8 @@ README. So:
 - Scratch work imports the shared code
   (`from tactigraph.graphs import puzzle_to_graph`) instead of keeping private
   copies.
+
+Run the tests with `uv run pytest` before committing changes to the package.
 
 Workflow: pull often and commit small. When something lands that the rest of
 the team should know about, add an entry to [PROGRESS.md](PROGRESS.md).

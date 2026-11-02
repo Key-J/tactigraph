@@ -2,26 +2,44 @@
 
 Examples::
 
-    uv run python run.py --data
+    uv run python run.py --data                    # download, build the splits
+    uv run python run.py --model b1                # baseline B1
+    uv run python run.py --evaluate                # score every prediction file
     uv run python run.py --model gnn --graph g1 --seed 0
-    uv run python run.py --model b2 --seed 0
     uv run python run.py --model b3-scratch --seed 0
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
 reuse them), then writes the split sizes and rating histograms to
-``results/``. Each model run writes its predictions to
-``results/preds/<run name>.csv`` with columns ``puzzle_id, y_pred``;
-``tactigraph.evaluate`` scores those files.
+``results/``. Each model run trains on the 100k training sample and writes its
+predictions for the 30k validation subsample to
+``results/preds/<run name>.csv`` with columns ``puzzle_id, y_pred``.
+``--evaluate`` scores every such file with ``tactigraph.evaluate`` and writes
+the metric tables to ``results/``. The test sets are scored only once, at the
+end of the project, so no command here predicts them yet.
 """
 
 import argparse
 import os
 from pathlib import Path
 
-from tactigraph.data import load_puzzles, plot_rating_histograms, summarize_splits
-from tactigraph.graphs import GRAPH_VARIANTS
+import pandas as pd
+
+from tactigraph.baselines import predict_training_mean
+from tactigraph.data import (
+    TRAIN_SAMPLE,
+    VAL_SAMPLE,
+    load_puzzles,
+    plot_rating_histograms,
+    select_puzzles,
+    summarize_splits,
+)
+from tactigraph.evaluate import score_run, summarize_runs, write_predictions
 
 MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
+# Same as tactigraph.graphs.GRAPH_VARIANTS. Spelled out here because importing
+# tactigraph.graphs loads torch, which takes about a minute on some machines;
+# commands that need no torch (--data, b1, --evaluate) should not pay for it.
+GRAPH_CHOICES = ("g0", "g1", "g2")
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 
@@ -33,14 +51,19 @@ def parse_args(argv=None) -> argparse.Namespace:
         argv: Argument list to parse; ``None`` reads ``sys.argv``.
 
     Returns:
-        The parsed options: ``data``, ``model``, ``graph``, ``seed`` and
-        ``workers``.
+        The parsed options: ``data``, ``evaluate``, ``model``, ``graph``,
+        ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
         "--data",
         action="store_true",
         help="only prepare the data: download, build the splits, report split sizes and rating histograms",
+    )
+    parser.add_argument(
+        "--evaluate",
+        action="store_true",
+        help="score every prediction file in results/preds/ on the validation subsample",
     )
     parser.add_argument(
         "--model",
@@ -52,7 +75,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--graph",
-        choices=GRAPH_VARIANTS,
+        choices=GRAPH_CHOICES,
         default="g1",
         help="graph input: g0 = setup transition, g1 = + solution line, g2 = + branches (default: g1)",
     )
@@ -64,8 +87,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="processes for CPU-bound steps (default: half the cores)",
     )
     args = parser.parse_args(argv)
-    if not args.data and args.model is None:
-        parser.error("choose a model with --model, or prepare the data with --data")
+    if not (args.data or args.evaluate) and args.model is None:
+        parser.error("choose a model with --model, or use --data or --evaluate")
     return args
 
 
@@ -100,8 +123,56 @@ def prepare_data(workers: int) -> None:
     print(f"split sizes and rating histograms -> {RESULTS_DIR}")
 
 
+def load_samples(workers: int) -> tuple:
+    """Load the training sample and the validation subsample every model uses.
+
+    Args:
+        workers: Processes to use if the split table has to be built.
+
+    Returns:
+        ``(train, val)``: the first ``TRAIN_SAMPLE`` training puzzles and the
+        first ``VAL_SAMPLE`` validation puzzles that pass the filters (see
+        ``tactigraph.data.select_puzzles``).
+    """
+    puzzles = load_puzzles(processes=workers)
+    return select_puzzles(puzzles, "train", n=TRAIN_SAMPLE), select_puzzles(puzzles, "val", n=VAL_SAMPLE)
+
+
+def evaluate_all(workers: int) -> pd.DataFrame:
+    """Score every prediction file in ``results/preds/`` on the validation subsample.
+
+    Writes three tables under ``results/``: ``metrics_val.csv`` (one row per
+    run), ``metrics_val_summary.csv`` (mean and s.d. over the seeds of each
+    model) and ``metrics_val_bands.csv`` (RMSE by rating band, per run).
+
+    Args:
+        workers: Processes to use if the split table has to be built.
+
+    Returns:
+        The per-model summary table.
+    """
+    _, val = load_samples(workers)
+    rows, bands = {}, []
+    for path in sorted(PREDS_DIR.glob("*.csv")):
+        metrics, by_band = score_run(path, val)
+        rows[path.stem] = metrics
+        bands.append(by_band.reset_index(names="band").assign(run=path.stem))
+    if not rows:
+        raise SystemExit(f"no prediction files in {PREDS_DIR}")
+    metrics = pd.DataFrame.from_dict(rows, orient="index").rename_axis("run")
+    summary = summarize_runs(metrics)
+    metrics.round(2).to_csv(RESULTS_DIR / "metrics_val.csv")
+    summary.round(2).to_csv(RESULTS_DIR / "metrics_val_summary.csv")
+    pd.concat(bands)[["run", "band", "n", "rmse", "mae", "bias"]].round(1).to_csv(
+        RESULTS_DIR / "metrics_val_bands.csv", index=False
+    )
+    print(summary.round(1).to_string())
+    print(f"metric tables -> {RESULTS_DIR}")
+    return summary
+
+
 def main(argv=None) -> None:
-    """Prepare the data, or run one experiment and write its predictions.
+    """Prepare the data, score predictions, or run one experiment.
 
     Args:
         argv: Argument list to parse; ``None`` reads ``sys.argv``.
@@ -110,11 +181,19 @@ def main(argv=None) -> None:
     if args.data:
         prepare_data(args.workers)
         return
+    if args.evaluate:
+        evaluate_all(args.workers)
+        return
     run_name = get_run_name(args)
     preds_path = PREDS_DIR / f"{run_name}.csv"
     print(f"run {run_name}: model={args.model} graph={args.graph} seed={args.seed}")
+    if args.model == "b1":
+        train, val = load_samples(args.workers)
+        preds = predict_training_mean(train, val)
+    else:
+        raise SystemExit(f"Not implemented yet: --model {args.model}")
+    write_predictions(preds["puzzle_id"], preds["y_pred"], preds_path)
     print(f"predictions -> {preds_path}")
-    raise SystemExit("Not implemented yet: no model is wired into run.py.")
 
 
 if __name__ == "__main__":

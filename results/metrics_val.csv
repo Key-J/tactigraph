@@ -1,0 +1,2 @@
+run,n,rmse,mae,spearman,bias,mean_pred,mean_true
+b1_seed0,30000,394.29,326.99,,3.45,1548.03,1544.58

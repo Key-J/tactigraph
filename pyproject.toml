@@ -21,9 +21,10 @@ dependencies = [
     "tqdm==4.67.3",
 ]
 
-# Notebook tools for local scratch work; `uv sync` installs these by default.
+# Notebook tools for local scratch work, and pytest for the tests in tests/
+# (`uv run pytest`); `uv sync` installs these by default.
 [dependency-groups]
-dev = ["ipykernel", "jupyterlab"]
+dev = ["ipykernel", "jupyterlab", "pytest>=9.2.0"]
 
 # Installs the tactigraph/ folder as an editable package, so
 # `from tactigraph.graphs import ...` works from any notebook or script.

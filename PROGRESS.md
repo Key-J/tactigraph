@@ -14,7 +14,8 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
   (splits frozen on 2026-11-01)
 - [ ] Graphs: `puzzle_to_graph` for G0 and G1
 - [ ] 5k-puzzle pilot (graph sizes and speed)
-- [ ] Baselines B1 (training mean) and B2 (LightGBM)
+- [ ] Baselines B1 (training mean) and B2 (LightGBM) (B1 done 2026-11-01)
+- [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
 - [ ] GNN on G0 and G1: model, training loop, evaluation
 
 After the milestone: B3 (Maia-2 + GRU, fine-tuned and from scratch), H1 (G1
@@ -24,6 +25,34 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-01: evaluation code and baseline B1
+
+- **What landed.**
+  - `tactigraph/evaluate.py` defines the prediction file format
+    (`write_predictions`, `read_predictions`) and the metrics: RMSE, MAE,
+    Spearman's rho, bias (mean of prediction minus truth), and RMSE by
+    400-point rating band. `summarize_runs` averages runs that differ only in
+    their seed (`g1_seed0`, `g1_seed1`, ... → `g1`). `label_noise_diagnostics`
+    gives RMS(RD) and the RMS rating change between snapshots.
+  - Baseline B1 (`tactigraph/baselines.py`, `predict_training_mean`).
+  - `run.py --model b1` writes `results/preds/b1_seed0.csv`;
+    `run.py --evaluate` scores every file in `results/preds/` on the 30k
+    validation subsample and writes `results/metrics_val*.csv`.
+  - `tests/` with pytest (`uv run pytest`); `pytest` is in the dev
+    dependency group, so `uv sync` installs it.
+- **B1 on the frozen splits.** The training-sample mean is 1548.0.
+  - On the 30k validation subsample: RMSE 394.3, MAE 327.0.
+  - On the full validation set (300,955 puzzles), as a one-off check: RMSE
+    394.7, MAE 327.3, the same as the number computed by a throwaway script on
+    the old splits.
+  - By rating band on the subsample (puzzles, RMSE): 400–800: 421, 821;
+    800–1200: 6,449, 511; 1200–1600: 9,841, 178; 1600–2000: 9,055, 265;
+    2000–2400: 3,923, 615; 2400+: 311, 920.
+- **Good to know.** A prediction file must cover every puzzle of the set it
+  is scored on (the scorer raises otherwise), and extra rows are ignored, so
+  one file can later hold validation and test predictions. Prediction files
+  are not committed yet; the metric tables are.
 
 ### 2026-11-01: filters settled, splits frozen (mirrored duplicate check)
 
