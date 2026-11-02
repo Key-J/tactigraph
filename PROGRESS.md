@@ -26,6 +26,18 @@ baseline.
 
 ## Log
 
+### 2026-11-02: H1 (G1 without rule edges)
+
+- **Result** (validation subsample, tuned G1 settings, 3 seeds): H1 scores
+  **257.0 ± 1.6** RMSE (MAE 202.4), against G1's 254.7 ± 1.5.
+- **Reading.** H1 keeps every node feature, including how many pieces each
+  piece attacks, defends and x-rays; it only loses the message passing along
+  those relations. That costs 2.3 RMSE, a small effect (about 1.5 seed
+  standard deviations). Most of what G1 knows comes from the per-piece
+  features (counts, mobility) and the temporal edges across the solution
+  line. The rule edges add a little on top. The test sets, and more seeds,
+  would show whether that small gap holds.
+
 ### 2026-11-02: milestone results: tuned G0 and G1, three seeds each
 
 - **Validation results** (the 30k subsample; training on the 100k sample;
