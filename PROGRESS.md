@@ -34,6 +34,29 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-02: architecture exploration running (G1, seed 0)
+
+- **Running now** on the laptop GPU, one after another, about 15–20 min each.
+  Each run changes one design choice of the tuned G1 model (254.7 ± 1.5)
+  and keeps G1's tuned settings.
+  - `g1-aggrmax_seed0` (`--arch aggrmax`): the 10 relations' outputs are
+    combined by an element-wise maximum instead of a sum, so the strongest
+    relation wins rather than all adding up.
+  - `g1-gatv2_seed0` (`--arch gatv2`): GATv2 attention per relation instead
+    of `TransformerConv`. Edge features enter only the attention scores
+    there, not the messages, so this changes two things at once.
+  - `g1-jk_seed0` (`--arch jk`): jumping knowledge. The input embedding and
+    all three layers' outputs are concatenated and projected back to width
+    192 before pooling.
+- **Skipped:** `aggrmean`. Every graph carries all 10 relations, and a
+  relation with no edges at a piece contributes zeros, so the mean is the sum
+  divided by 10, a near no-op that the weights can learn to undo.
+- **How to read the results:** one seed each, so only differences well
+  beyond G1's seed spread (more than about 3 points) count; promising
+  variants get seeds 1–2. All reuse G1's tuned settings, which slightly
+  favors the default architecture. Parameter counts are reported with the
+  results.
+
 ### 2026-11-02: graph-construction figures, drawn from the builder
 
 - `uv run python run.py --figures` writes three figures to `results/figures/`
