@@ -1,2 +1,5 @@
 run,seeds,rmse_mean,rmse_sd,mae_mean,mae_sd,spearman_mean,spearman_sd,bias_mean,bias_sd
 b1,1,394.29,,326.99,,,,3.45,
+b2,3,281.42,0.29,225.89,0.2,0.69,0.0,1.79,0.18
+g0,1,366.99,,299.26,,0.37,,31.94,
+g1,1,259.05,,204.44,,0.75,,5.2,

@@ -10,6 +10,10 @@ from tactigraph.graphs import make_dummy_graph
 from tactigraph.model import GatedSumPool, TactiGraphGNN, count_parameters
 from tactigraph.train import predict, set_seed, train_model
 
+# These tiny models gain nothing from every CPU core, and an uncapped run next
+# to a training job overheated a laptop CPU, so the tests use a few threads.
+torch.set_num_threads(4)
+
 
 def test_forward_and_backward_on_every_variant():
     """One rating per graph; every used parameter gets a gradient (G2 batches have branches)."""

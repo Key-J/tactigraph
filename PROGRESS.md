@@ -14,9 +14,9 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
   (splits frozen on 2026-11-01)
 - [x] Graphs: `puzzle_to_graph` for G0 and G1 (2026-11-01; G2 branches later)
 - [x] 5k-puzzle pilot (graph sizes and speed) (2026-11-01, `results/pilot_graphs.csv`)
-- [ ] Baselines B1 (training mean) and B2 (LightGBM) (B1 done 2026-11-01)
+- [x] Baselines B1 (training mean) and B2 (LightGBM) (2026-11-01)
 - [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
-- [ ] GNN on G0 and G1: model, training loop, evaluation
+- [x] GNN on G0 and G1: model, training loop, evaluation (first runs 2026-11-01; tuning and seeds 1–2 to do)
 
 After the milestone: B3 (Maia-2 + GRU, fine-tuned and from scratch), H1 (G1
 without rule edges), G2 branches and H2 (pilot-gated), error analysis, blog
@@ -25,6 +25,71 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-01: first results on the validation subsample (B1, B2, G0, G1)
+
+- **What landed.**
+  - Baseline B2 (`tactigraph/baselines.py`): LightGBM on 125 features. 55
+    are hand-crafted: solution length and move kinds, the setup move,
+    material and piece counts, and legal, safe, checking and capturing moves
+    at s₀ and over the solver's decisions. The other 70 are sums and maxima
+    of the G1 graph's node features.
+  - The GNN (`tactigraph/model.py`) and the shared training loop
+    (`tactigraph/train.py`), with tests in `tests/test_model.py` and
+    `tests/test_baselines.py`.
+  - Commands: `run.py --model b2 --tune`, `--model b2 --seed k` and
+    `--model gnn --graph g0|g1 --seed k`.
+- **Results** (`uv run python run.py --evaluate`; the 30k validation
+  subsample; training on the 100k sample):
+
+  | model | runs | RMSE | MAE | Spearman ρ | bias |
+  |---|---|---|---|---|---|
+  | B1, training mean | 1 | 394.3 | 327.0 | – | +3 |
+  | B2, LightGBM | 3 seeds | 281.4 ± 0.3 | 225.9 ± 0.2 | 0.69 | +2 |
+  | G0, setup move only | seed 0 | 367.0 | 299.3 | 0.37 | +32 |
+  | **G1, + solution line** | seed 0 | **259.0** | **204.4** | **0.75** | +5 |
+
+  RMSE by rating band (`results/metrics_val_bands.csv`):
+
+  | band | puzzles | B1 | B2 (seed 0) | G0 | G1 |
+  |---|---|---|---|---|---|
+  | 400–800 | 421 | 821 | 375 | 664 | 329 |
+  | 800–1200 | 6,449 | 511 | 300 | 470 | 261 |
+  | 1200–1600 | 9,841 | 178 | 232 | 245 | 226 |
+  | 1600–2000 | 9,055 | 265 | 231 | 242 | 227 |
+  | 2000–2400 | 3,923 | 615 | 397 | 531 | 349 |
+  | 2400+ | 311 | 920 | 577 | 811 | 523 |
+
+- **What it says so far.** These are first runs, not tuned results.
+  - **G0 vs G1:** seeing the solution line cuts the error from 367 to 259.
+    The setup move alone tells the model little.
+  - **G1 vs B2:** the graph model beats the graph-summary baseline by 22 RMSE
+    with the same information. It wins in every rating band, by the most at
+    the extremes (2000–2400: 349 vs 397; 400–800: 329 vs 375).
+  - **Every model is worst at the extremes**, where few puzzles exist. This
+    is the limitation we expected.
+  - **G1 overfits quickly.** The best epoch is 7 of 12; after it the training
+    loss keeps falling while the validation RMSE rises. More regularization
+    (dropout, weight decay), a learning-rate schedule or more training data
+    are the obvious things to tune. G0 peaks at epoch 4.
+  - **B2 is well tuned:** all 20 search configurations land between 281.4
+    and 285.2.
+- **Settings of these GNN runs** (`GNN_SETTINGS` in `run.py`, provisional):
+  - Hidden width 128, 4 layers, 4 heads, dropout 0.1.
+  - AdamW with learning rate 1e-3 and weight decay 1e-4; batches of 128.
+  - At most 40 epochs, patience 5.
+  - 2,201,601 parameters, the same for G0 and G1.
+  - About 86 s per epoch on an RTX 5070 Ti laptop GPU; 13–17 minutes per
+    run.
+- **Still to do for the milestone table:** seeds 1 and 2 for G0 and G1, after
+  the team agrees on the GNN tuning budget (20 configurations, like B2).
+- **Good to know.**
+  - Training assembles batches in the main process. Forked DataLoader
+    workers copied the parent's memory and exhausted 16 GB within two
+    epochs.
+  - Running the CPU tests next to a GPU training run pushed the laptop CPU
+    to about 100 °C. The model tests now use 4 CPU threads; avoid running
+    CPU-heavy jobs side by side.
 
 ### 2026-11-01: pilot on 5k puzzles, and cached graphs
 
