@@ -506,7 +506,8 @@ def plot_rating_histograms(
     Returns:
         The matplotlib ``Figure``.
     """
-    ink, muted, grid, surface = "#0b0b0b", "#52514e", "#e1e0d9", "#fcfcfb"
+    # White surface, so the figure blends into a printed page.
+    ink, muted, grid, surface = "#0b0b0b", "#52514e", "#e1e0d9", "#ffffff"
     blue, orange, gray = "#2a78d6", "#eb6834", "#c3c2b7"
     rating = table["Rating"].to_numpy()
     kept = passes_filters(table, max_rd, min_plays).to_numpy(dtype=bool)

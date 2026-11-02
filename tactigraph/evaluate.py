@@ -297,9 +297,10 @@ def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:
 # Error analysis
 # ---------------------------------------------------------------------------
 
-# Figure styling: chart surface, text inks, and the validated categorical
-# palette (fixed order, so a model keeps its color in every figure).
-_SURFACE, _INK, _MUTED, _GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e1e0d9"
+# Figure styling: chart surface (white, to blend into a printed page), text
+# inks, and the validated categorical palette (fixed order, so a model keeps
+# its color in every figure).
+_SURFACE, _INK, _MUTED, _GRID = "#ffffff", "#0b0b0b", "#52514e", "#e1e0d9"
 SERIES_COLORS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100")
 
 

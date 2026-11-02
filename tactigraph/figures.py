@@ -57,10 +57,11 @@ EXAMPLE_PUZZLE = {
     "Rating": 1500,
 }
 
-# Text and surfaces (the dataviz reference palette's light-mode tokens).
+# Text inks (the dataviz reference palette's light-mode tokens) and a white
+# surface, so the figures blend into a printed page.
 INK = "#0b0b0b"
 INK_SECONDARY = "#52514e"
-SURFACE = "#fcfcfb"
+SURFACE = "#ffffff"
 LIGHT_SQUARE = "#f1eee8"
 DARK_SQUARE = "#d9d3c7"
 HIGHLIGHT = "#f3d27a"  # squares of the move that led to a position
