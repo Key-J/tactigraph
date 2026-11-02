@@ -26,6 +26,43 @@ baseline.
 
 ## Log
 
+### 2026-11-02: B3's first real runs (seed 0, untuned first-run settings)
+
+- **Validation results** (the 30k subsample; the same 100k training puzzles).
+  The other models' rows come from the tuned runs on `overnight-2`, whose
+  prediction files were copied in and scored by the same `--evaluate`.
+
+  | model | runs | RMSE | MAE | Spearman ρ | bias |
+  |---|---|---|---|---|---|
+  | B2, LightGBM | 3 seeds | 281.2 ± 0.1 | 225.6 | 0.69 | +2 |
+  | G1, graph model | 3 seeds | 254.7 ± 1.5 | 200.8 | 0.77 | +0 |
+  | **B3, Maia-2 fine-tuned** | 1 | **233.4** | **180.8** | **0.82** | **−45** |
+  | B3 from scratch | 1 | 315.5 | 252.8 | 0.59 | −2 |
+
+- **Reading.**
+  - **Fine-tuned B3 is the strongest model** so far, 21 RMSE below G1. That
+    fits its role as the state-of-the-art reference: Maia-2 has learned from
+    millions of human games, which G1 never sees.
+  - **From scratch, B3 is 61 RMSE worse than G1**, although it has the same
+    puzzles and 8× the parameters (33.3M against 4.2M). Without pretraining,
+    the graph model is the better design.
+  - **Where B3 beats G1 most:** zugzwang (−95), pawn endgames (−72),
+    defensive moves (−47) and quiet moves (−47). Those are non-forcing
+    solutions, where a human-move prior knows how surprising the right move
+    is. The proposal expects G2's branches to help most on the same puzzles.
+  - **Where it doesn't:** on one-move puzzles (201 vs 202) and mates in one,
+    it ties with G1. It is worse than G1 in the 1600–2000 band (234 vs 222).
+  - **Fine-tuned B3 under-predicts by 45 points on average,** from +87 in the
+    800–1200 band to −403 above 2400. That is more than the other models'
+    usual pull towards the mean. It is a single, untuned run, stopped
+    early at epoch 3, so treat it as provisional.
+- **Runs:** each epoch takes about 140 s on the laptop GPU (100k puzzles).
+  - Fine-tuned: best at epoch 3, stopped after 8; 25 minutes.
+  - From scratch: 10 epochs; 25 minutes.
+  - Both overfit quickly (the training loss keeps falling, validation rises).
+- **Still open:** B3's tuning (about 20 GPU-hours per variant on the laptop)
+  and seeds 1–2; see `team_decisions.md`.
+
 ### 2026-11-02: baseline B3 implemented (branch `b3-maia2`, not merged yet)
 
 - **What landed** (on the branch `b3-maia2`):
