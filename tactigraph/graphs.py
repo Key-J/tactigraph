@@ -504,7 +504,7 @@ def add_reverse_edges(data: HeteroData) -> HeteroData:
     return data
 
 
-def puzzle_to_graph(row, variant: str, mobility: bool = True) -> HeteroData:
+def puzzle_to_graph(row, variant: str, mobility: bool = True, with_rule_edges: bool = True) -> HeteroData:
     """Build the solver-view graph of one puzzle.
 
     Args:
@@ -516,6 +516,11 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True) -> HeteroData:
             line). ``"g2"`` (branches) is not implemented yet.
         mobility: Fill the mobility columns (``False`` zeroes them, for the
             ablation without mobility features).
+        with_rule_edges: Keep the ``attacks``, ``defends`` and ``xray`` relations.
+            ``False`` gives the H1 ablation: those relations are empty, but
+            every node feature stays, including the rule-relation degrees, so
+            the model still knows how many pieces each piece attacks or
+            defends, just not which ones.
 
     Returns:
         A ``HeteroData`` graph following the schema in the module docstring.
@@ -629,6 +634,8 @@ def puzzle_to_graph(row, variant: str, mobility: bool = True) -> HeteroData:
     data[POSITION].num_nodes = len(boards)
     data[POSITION].is_branch = torch.zeros(len(boards), dtype=torch.bool)
     for rel, (edge_index, edge_attr) in edges.items():
+        if rel in RULE_RELATIONS and not with_rule_edges:  # H1: no rule edges (their degrees stay in x)
+            edge_index, edge_attr = _edge_tensors([], [], EDGE_DIMS[PIECE, rel, PIECE])
         data[PIECE, rel, PIECE].edge_index = edge_index
         data[PIECE, rel, PIECE].edge_attr = edge_attr
     add_reverse_edges(data)
@@ -720,7 +727,7 @@ def describe_graph(data: HeteroData) -> str:
     return "\n".join(lines)
 
 
-def check_graph(data: HeteroData, row) -> None:
+def check_graph(data: HeteroData, row, with_rule_edges: bool = True) -> None:
     """Check a built graph against the puzzle's boards; raise on any mismatch.
 
     The checks recompute everything they can from python-chess, independently
@@ -750,9 +757,14 @@ def check_graph(data: HeteroData, row) -> None:
     11. The ``value``, ``time_step`` and ``is_branch`` columns, the positions'
         ``is_branch``, ``y`` (the rating) and ``puzzle_id``.
 
+    For an H1 graph (``with_rule_edges=False``), checks 4 and 9 instead verify
+    that the rule relations are empty and that the degree columns still count
+    the rule edges of the board.
+
     Args:
         data: A graph from ``puzzle_to_graph``.
         row: The puzzle row it was built from.
+        with_rule_edges: The ``with_rule_edges`` argument the graph was built with.
 
     Raises:
         AssertionError: Naming the puzzle and the failed check.
@@ -790,9 +802,9 @@ def check_graph(data: HeteroData, row) -> None:
         else:
             assert (position[source] < position[target]).all(), f"{pid}: {rel} edge not forward in time"
 
-    # 4. Degree columns.
+    # 4. Degree columns (for H1 graphs, checked against the boards in check 9).
     degrees = x[:, NODE_SLICES["degree"]]
-    for i, rel in enumerate(RULE_RELATIONS):
+    for i, rel in enumerate(RULE_RELATIONS if with_rule_edges else ()):
         source, target = data[PIECE, rel, PIECE].edge_index
         assert torch.equal(degrees[:, 2 * i], degree(target, num_nodes)), f"{pid}: {rel} in-degree"
         assert torch.equal(degrees[:, 2 * i + 1], degree(source, num_nodes)), f"{pid}: {rel} out-degree"
@@ -868,7 +880,16 @@ def check_graph(data: HeteroData, row) -> None:
     # 9. Rule edges against the boards, offsets included (sorted lists, so
     # duplicates would show).
     node_at = {(p, square): i for i, (p, square, _, _) in enumerate(nodes)}
-    for rel in RULE_RELATIONS:
+    for i, rel in enumerate(RULE_RELATIONS if not with_rule_edges else ()):  # H1: no edges, degrees kept
+        assert data[PIECE, rel, PIECE].edge_index.size(1) == 0, f"{pid}: H1 graph has {rel} edges"
+        board_pairs = [
+            (node_at[p, a], node_at[p, b]) for p, board in enumerate(boards) for a, b in rule_edges(board)[rel]
+        ]
+        source = torch.tensor([a for a, _ in board_pairs], dtype=torch.long)
+        target = torch.tensor([b for _, b in board_pairs], dtype=torch.long)
+        assert torch.equal(degrees[:, 2 * i], degree(target, num_nodes)), f"{pid}: H1 {rel} in-degree"
+        assert torch.equal(degrees[:, 2 * i + 1], degree(source, num_nodes)), f"{pid}: H1 {rel} out-degree"
+    for rel in RULE_RELATIONS if with_rule_edges else ():
         store = data[PIECE, rel, PIECE]
         got = sorted(
             (s, t, tuple(a)) for (s, t), a in zip(store.edge_index.t().tolist(), store.edge_attr.tolist())
@@ -927,16 +948,17 @@ def _build_pickled(job: tuple) -> bytes:
     descriptor, which runs out with tens of thousands of small graphs.
 
     Args:
-        job: ``(row dict, variant, mobility)``.
+        job: ``(row dict, variant, mobility, with_rule_edges)``.
 
     Returns:
         ``pickle.dumps`` of the graph.
     """
-    row, variant, mobility = job
-    return pickle.dumps(puzzle_to_graph(row, variant, mobility))
+    return pickle.dumps(puzzle_to_graph(*job))
 
 
-def build_graphs(rows: pd.DataFrame, variant: str, mobility: bool = True, processes: int = 1) -> list:
+def build_graphs(
+    rows: pd.DataFrame, variant: str, mobility: bool = True, processes: int = 1, with_rule_edges: bool = True
+) -> list:
     """Build the graphs of many puzzles, in parallel if asked.
 
     Args:
@@ -945,12 +967,13 @@ def build_graphs(rows: pd.DataFrame, variant: str, mobility: bool = True, proces
         variant: Graph variant, ``"g0"`` or ``"g1"``.
         mobility: Passed to ``puzzle_to_graph``.
         processes: Worker processes; 1 builds in this process.
+        with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
 
     Returns:
         List of graphs, in the order of ``rows``.
     """
     records = rows[["PuzzleId", "FEN", "Moves", "Rating"]].to_dict("records")
-    jobs = [(record, variant, mobility) for record in records]
+    jobs = [(record, variant, mobility, with_rule_edges) for record in records]
     bar = dict(total=len(jobs), desc=f"building {variant} graphs", unit="graph", mininterval=10)
     if processes > 1:
         with Pool(processes) as pool:
@@ -998,13 +1021,15 @@ class PuzzleGraphs(InMemoryDataset):
         return separate(cls=self._data.__class__, batch=self._data, idx=idx, slice_dict=self.slices, decrement=False)
 
 
-def graph_cache_path(split: str, n: int, variant: str, mobility: bool = True, cache_dir=CACHE_DIR) -> Path:
+def graph_cache_path(
+    split: str, n: int, variant: str, mobility: bool = True, cache_dir=CACHE_DIR, with_rule_edges: bool = True
+) -> Path:
     """Return where the graphs of one puzzle sample are cached.
 
     The folder name holds the dataset revision, the split version and the
     builder version, so graphs built from other data or by older code are
-    never reused; the file name holds the variant, the mobility switch, the
-    split and the sample size.
+    never reused; the file name holds the variant, the ablation switches
+    (``_nomob``, ``_norule``), the split and the sample size.
 
     Args:
         split: Split name, e.g. ``"train"``.
@@ -1012,16 +1037,24 @@ def graph_cache_path(split: str, n: int, variant: str, mobility: bool = True, ca
         variant: Graph variant.
         mobility: Whether the mobility columns are filled.
         cache_dir: Root cache folder.
+        with_rule_edges: Whether the rule relations are kept (``False``: H1).
 
     Returns:
         Path of the cache file.
     """
     folder = Path(cache_dir) / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}"
-    return folder / f"{variant}{'' if mobility else '_nomob'}_{split}_{n}.pt"
+    switches = ("" if mobility else "_nomob") + ("" if with_rule_edges else "_norule")
+    return folder / f"{variant}{switches}_{split}_{n}.pt"
 
 
 def load_or_build_graphs(
-    rows: pd.DataFrame, split: str, variant: str, mobility: bool = True, processes: int = 1, cache_dir=CACHE_DIR
+    rows: pd.DataFrame,
+    split: str,
+    variant: str,
+    mobility: bool = True,
+    processes: int = 1,
+    cache_dir=CACHE_DIR,
+    with_rule_edges: bool = True,
 ) -> PuzzleGraphs:
     """Load a sample's graphs from the cache, building and caching them first if needed.
 
@@ -1032,6 +1065,7 @@ def load_or_build_graphs(
         mobility: Passed to ``puzzle_to_graph``.
         processes: Worker processes for building.
         cache_dir: Root cache folder.
+        with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
 
     Returns:
         The graphs, in the order of ``rows``.
@@ -1039,9 +1073,9 @@ def load_or_build_graphs(
     Raises:
         AssertionError: If a cached file holds other puzzles than ``rows``.
     """
-    path = graph_cache_path(split, len(rows), variant, mobility, cache_dir)
+    path = graph_cache_path(split, len(rows), variant, mobility, cache_dir, with_rule_edges)
     if not path.exists():
-        graphs = build_graphs(rows, variant, mobility, processes)
+        graphs = build_graphs(rows, variant, mobility, processes, with_rule_edges)
         path.parent.mkdir(parents=True, exist_ok=True)
         unfinished = path.with_suffix(".unfinished")
         InMemoryDataset.save(graphs, str(unfinished))

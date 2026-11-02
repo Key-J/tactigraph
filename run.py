@@ -13,6 +13,7 @@ Examples::
     uv run python run.py --evaluate                # score every prediction file
     uv run python run.py --analyze                 # error analysis tables and figures
     uv run python run.py --model gnn --graph g1 --seed 0
+    uv run python run.py --model gnn --graph g1 --ablation norule --seed 0   # H1: no rule edges
     uv run python run.py --model b3-scratch --seed 0
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
@@ -55,6 +56,8 @@ MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
 # which takes about a minute on some machines; commands that need no torch
 # (--data, b1, --evaluate) import those modules only when they run.
 GRAPH_CHOICES = ("g0", "g1", "g2")
+# GNN input ablations (--ablation): H1 drops the rule edges; nomob zeroes the mobility features.
+ABLATIONS = ("norule", "nomob")
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
@@ -68,8 +71,8 @@ def parse_args(argv=None) -> argparse.Namespace:
 
     Returns:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
-        ``evaluate``, ``analyze``, ``model``, ``graph``, ``tune``, ``seed``
-        and ``workers``.
+        ``evaluate``, ``analyze``, ``model``, ``graph``, ``ablation``,
+        ``tune``, ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -117,6 +120,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="graph input: g0 = setup transition, g1 = + solution line, g2 = + branches (default: g1)",
     )
     parser.add_argument(
+        "--ablation",
+        choices=ABLATIONS,
+        help=(
+            "GNN input ablation: norule = H1, no attacks/defends/x-ray edges (node features kept); "
+            "nomob = mobility features zeroed"
+        ),
+    )
+    parser.add_argument(
         "--tune",
         action="store_true",
         help=(
@@ -145,10 +156,14 @@ def get_run_name(args: argparse.Namespace) -> str:
         args: Options from ``parse_args``.
 
     Returns:
-        ``"<graph>_seed<seed>"`` for the GNN (e.g. ``g1_seed0``), otherwise
+        ``"<graph>_seed<seed>"`` for the GNN (e.g. ``g1_seed0``), with the
+        ablation added when there is one (``g1-norule_seed0``), otherwise
         ``"<model>_seed<seed>"`` (e.g. ``b2_seed0``).
     """
-    prefix = args.graph if args.model == "gnn" else args.model
+    if args.model == "gnn":
+        prefix = f"{args.graph}-{args.ablation}" if args.ablation else args.graph
+    else:
+        prefix = args.model
     return f"{prefix}_seed{args.seed}"
 
 
@@ -256,7 +271,20 @@ def run_graph_pilot(workers: int) -> None:
     print(f"pilot statistics -> {RESULTS_DIR / 'pilot_graphs.csv'}")
 
 
-def build_graph_caches(variant: str, workers: int) -> None:
+def ablation_switches(ablation) -> dict:
+    """Keyword arguments of the graph builder for an ``--ablation`` value.
+
+    Args:
+        ablation: ``None``, ``"norule"`` or ``"nomob"``.
+
+    Returns:
+        ``{"mobility": ..., "with_rule_edges": ...}`` for
+        ``tactigraph.graphs.load_or_build_graphs``.
+    """
+    return {"mobility": ablation != "nomob", "with_rule_edges": ablation != "norule"}
+
+
+def build_graph_caches(variant: str, workers: int, ablation=None) -> None:
     """Build and cache the graphs every model run will load.
 
     Covers the training sample and the validation subsample (see
@@ -266,6 +294,7 @@ def build_graph_caches(variant: str, workers: int) -> None:
     Args:
         variant: Graph variant, ``"g0"`` or ``"g1"``.
         workers: Processes for building the graphs.
+        ablation: ``None``, or an ``--ablation`` value for an ablated variant.
     """
     import time
 
@@ -274,8 +303,9 @@ def build_graph_caches(variant: str, workers: int) -> None:
     train, val = load_samples(workers)
     for split, rows in (("train", train), ("val", val)):
         start = time.perf_counter()
-        graphs = load_or_build_graphs(rows, split, variant, processes=workers)
-        path = graph_cache_path(split, len(rows), variant)
+        switches = ablation_switches(ablation)
+        graphs = load_or_build_graphs(rows, split, variant, processes=workers, **switches)
+        path = graph_cache_path(split, len(rows), variant, **switches)
         size_gb = path.stat().st_size / 1e9
         seconds = time.perf_counter() - start
         print(f"{variant} {split}: {len(graphs):,} graphs, {size_gb:.2f} GB at {path} ({seconds:.0f} s)")
@@ -350,12 +380,13 @@ def gnn_settings() -> tuple:
     return dict(GNN_SETTINGS), "first-run defaults (no search results yet)"
 
 
-def load_graph_samples(variant: str, workers: int) -> tuple:
+def load_graph_samples(variant: str, workers: int, ablation=None) -> tuple:
     """Load the cached graphs of the training sample and validation subsample.
 
     Args:
         variant: Graph variant, ``"g0"`` or ``"g1"``.
         workers: Processes for building the graphs if a cache is missing.
+        ablation: ``None``, or an ``--ablation`` value for an ablated variant.
 
     Returns:
         ``(train_graphs, val_graphs, ratings)``: two ``PuzzleGraphs``
@@ -365,8 +396,9 @@ def load_graph_samples(variant: str, workers: int) -> tuple:
     from tactigraph.graphs import load_or_build_graphs  # local import: loads torch
 
     train, val = load_samples(workers)
-    train_graphs = load_or_build_graphs(train, "train", variant, processes=workers)
-    val_graphs = load_or_build_graphs(val, "val", variant, processes=workers)
+    switches = ablation_switches(ablation)
+    train_graphs = load_or_build_graphs(train, "train", variant, processes=workers, **switches)
+    val_graphs = load_or_build_graphs(val, "val", variant, processes=workers, **switches)
     return train_graphs, val_graphs, train["Rating"].to_numpy(dtype=float)
 
 
@@ -445,7 +477,7 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
 
     settings, source = gnn_settings()
     print(f"{run_name}: settings {source}: {settings}", flush=True)
-    train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers)
+    train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers, args.ablation)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
@@ -478,8 +510,8 @@ def tune_gnn(args: argparse.Namespace) -> None:
     from tactigraph.model import count_parameters
     from tactigraph.train import append_trial, finished_trials, sample_configurations
 
-    if args.graph != "g1":
-        raise SystemExit("the GNN search runs on G1; its result is reused for every GNN variant")
+    if args.graph != "g1" or args.ablation:
+        raise SystemExit("the GNN search runs on G1 (no ablation); its result is reused for every GNN variant")
     search_path = TUNING_DIR / "gnn_search.csv"
     configurations = sample_configurations(GNN_SEARCH_SPACE, TUNING_BUDGET, seed=0)
     done = finished_trials(search_path)
@@ -607,7 +639,7 @@ def main(argv=None) -> None:
         run_graph_pilot(args.workers)
         return
     if args.graphs:
-        build_graph_caches(args.graph, args.workers)
+        build_graph_caches(args.graph, args.workers, args.ablation)
         return
     run_name = get_run_name(args)
     preds_path = PREDS_DIR / f"{run_name}.csv"

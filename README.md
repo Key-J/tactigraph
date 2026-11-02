@@ -158,6 +158,12 @@ so far: `b1`, `b2` and `gnn`.
   resumes where it stopped. The winner, `results/tuning/gnn_best.json`, is
   then used by every GNN run, G0 and G1 alike; until it exists, runs use
   `GNN_SETTINGS`.
+- **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
+  attacks, defends and x-ray edges (all node features kept, including how
+  many pieces each piece attacks or defends); `nomob` zeroes the mobility
+  features. Runs are named e.g. `g1-norule_seed0`, and their graphs are
+  cached separately (`uv run python run.py --graphs --graph g1 --ablation
+  norule`).
 
 ### Graphs
 

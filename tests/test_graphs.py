@@ -369,6 +369,35 @@ def test_checking_moves_count_only_new_checks():
     check_graph(graph, row)
 
 
+def test_h1_drops_rule_edges_and_keeps_every_feature():
+    """H1 (with_rule_edges=False): empty attacks/defends/xray, identical nodes and temporal edges."""
+    g1 = puzzle_to_graph(FIG1, "g1")
+    h1 = puzzle_to_graph(FIG1, "g1", with_rule_edges=False)
+    assert torch.equal(g1[PIECE].x, h1[PIECE].x)  # degrees included
+    for edge_type in EDGE_TYPES:
+        relation = edge_type[1].removeprefix("rev_")
+        if relation in RULE_RELATIONS:
+            assert h1[edge_type].edge_index.shape == (2, 0) and h1[edge_type].edge_attr.size(0) == 0
+        else:
+            assert torch.equal(g1[edge_type].edge_index, h1[edge_type].edge_index)
+            assert torch.equal(g1[edge_type].edge_attr, h1[edge_type].edge_attr)
+    check_graph(h1, FIG1, with_rule_edges=False)
+    with pytest.raises(AssertionError):
+        check_graph(h1, FIG1)  # as a full G1 graph it is wrong: its degrees count missing edges
+
+
+def test_ablations_get_their_own_cache_files():
+    """The ablation switches are part of the cache file name."""
+    from tactigraph.graphs import graph_cache_path
+
+    names = {
+        graph_cache_path("train", 10, "g1").name,
+        graph_cache_path("train", 10, "g1", mobility=False).name,
+        graph_cache_path("train", 10, "g1", with_rule_edges=False).name,
+    }
+    assert names == {"g1_train_10.pt", "g1_nomob_train_10.pt", "g1_norule_train_10.pt"}
+
+
 # ---------------------------------------------------------------------------
 # Real puzzles: round trips and an independent re-implementation of the rules
 # ---------------------------------------------------------------------------
@@ -452,6 +481,7 @@ def test_real_puzzles_pass_all_checks(real_puzzles):
     for _, row in real_puzzles.iterrows():
         check_graph(puzzle_to_graph(row, "g1"), row)
         check_graph(puzzle_to_graph(row, "g0"), row)
+        check_graph(puzzle_to_graph(row, "g1", with_rule_edges=False), row, with_rule_edges=False)
 
 
 def test_real_puzzles_match_the_reference_rules(real_puzzles):
