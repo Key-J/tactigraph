@@ -235,8 +235,10 @@ implemented), then a GlickFormer baseline.
   width 192, 3 layers, the feed-forward block, dropout 0.2, weight decay
   1e-3, learning rate 1e-3, no schedule. That is 4,214,401 parameters, against
   2,201,601 in the first run.
-- **The search is flat.** All 20 configurations fall between 254.8 and
-  267.8, like B2's. Patterns:
+- **The search is mostly flat.** 17 of the 20 configurations fall between
+  254.8 and 261.2, much like B2's 281.3–285.0. The three worst (263.4, 267.8,
+  267.8) are all the smallest model (width 64, 3 layers, no feed-forward
+  block) with the slow learning rate 3e-4. Patterns:
   - The top two are both width 192 with 3 layers and the feed-forward block.
   - 3 layers do slightly better than 4, although the pilot's hop distances
     suggested 4.
