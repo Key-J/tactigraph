@@ -78,7 +78,7 @@ order (rows fill in as the project progresses):
 | Step | Command | Writes | Status |
 |---|---|---|---|
 | 1. Data and splits | `uv run python run.py --data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` | works |
-| 2. Graphs and pilot | `uv run python run.py --describe <puzzle id>` prints one graph; pilot and cache: _to be added_ | | builder for G0/G1 works and is tested; pilot next |
+| 2. Graphs and pilot | `uv run python run.py --pilot`, then `uv run python run.py --graphs --graph g1` (likewise `g0`) | `results/pilot_graphs.csv`; graph caches in `cache/graphs/` | works: pilot about 1 min; caches about 3.5 min (G1) and 2.5 min (G0) with 12 processes, 3.8 GB and 1.3 GB on disk, peak RAM 15 GB while building G1 |
 | 3. Baselines B1, B2 | `uv run python run.py --model b1` (B2: `--model b2`) | `results/preds/b1_seed0.csv` | B1 works (seconds, CPU); B2 not yet |
 | 4. GNN | `uv run python run.py --model gnn --graph g1 --seed 0` | `results/preds/g1_seed0.csv` | not implemented yet |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
@@ -137,7 +137,19 @@ uv run python run.py --evaluate
 scores every file in `results/preds/` with `tactigraph/evaluate.py` (RMSE,
 MAE, Spearman's rho, bias, RMSE by 400-point rating band) and averages runs
 that differ only in their seed. Models get wired into `run.py` as they land;
-so far: `b1`.
+so far: `b1`, `b2` and `gnn`.
+
+- **B2** first needs its settings: `uv run python run.py --model b2 --tune`
+  tries 20 LightGBM configurations on the validation subsample and saves the
+  best to `results/tuning/b2_best.json`; then `--model b2 --seed 0` (1, 2)
+  trains with them. Its features (`tactigraph/baselines.py`) are cached under
+  `cache/features/`.
+- **GNN** (`--model gnn --graph g0|g1`) loads the cached graphs (built
+  automatically if missing), trains the relational graph transformer in
+  `tactigraph/model.py` with the shared loop in `tactigraph/train.py`, keeps
+  the epoch with the best validation RMSE (`checkpoints/<run>/best.pt`), and
+  logs every epoch to `results/logs/<run>.csv`. The settings are
+  `GNN_SETTINGS` in `run.py`.
 
 ### Graphs
 
@@ -150,7 +162,13 @@ check_graph(graph, train.iloc[0])             # raises if the graph disagrees wi
 ```
 
 Or from the command line: `uv run python run.py --describe <puzzle id>`
-prints the board (from the solver's side) and every edge. The node and edge
+prints the board (from the solver's side) and every edge.
+
+Model runs load graphs from a cache: `uv run python run.py --graphs --graph g1`
+builds the G1 graphs of the 100k training sample and the 30k validation
+subsample once (`tactigraph.graphs.load_or_build_graphs`) and saves them
+under `cache/graphs/`. The folder name includes the data revision and the
+versions of the split and of the builder, so a stale cache is never reused. The node and edge
 features are documented at the top of `tactigraph/graphs.py`; every puzzle is
 seen from the solver's side (mirrored when Black solves).
 

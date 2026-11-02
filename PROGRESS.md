@@ -13,7 +13,7 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 - [x] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
   (splits frozen on 2026-11-01)
 - [x] Graphs: `puzzle_to_graph` for G0 and G1 (2026-11-01; G2 branches later)
-- [ ] 5k-puzzle pilot (graph sizes and speed)
+- [x] 5k-puzzle pilot (graph sizes and speed) (2026-11-01, `results/pilot_graphs.csv`)
 - [ ] Baselines B1 (training mean) and B2 (LightGBM) (B1 done 2026-11-01)
 - [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
 - [ ] GNN on G0 and G1: model, training loop, evaluation
@@ -25,6 +25,40 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-01: pilot on 5k puzzles, and cached graphs
+
+- **Pilot** (`uv run python run.py --pilot`, about 1 minute; full table in
+  `results/pilot_graphs.csv`). These are the first 5,000 puzzles of the
+  training sample; medians, with 95th percentiles in brackets:
+
+  | | positions | piece nodes | edges (with reverses) | build time | memory per graph |
+  |---|---|---|---|---|---|
+  | G0 | 2 | 38 [56] | 156 [284] | 1.9 ms | 9.6 KB |
+  | G1 | 5 [9] | 100 [172] | 540 [1,094] | 3.1 ms | 29 KB |
+
+  - Build times are for one process. With 12 processes, 5k G1 graphs take
+    6 s.
+  - Per G1 graph (means): 30 attack, 90 defend, 30 x-ray, 131 identity and 5
+    move edges, plus as many reverse edges.
+  - **Hop distances.** Among pairs of piece nodes connected at all, 53% of G1
+    pairs (32% in G0) are more than 3 hops apart, and 27% more than 4.
+    Following the plan's rule ("4 layers if more than 10% are beyond 3
+    hops"), the first runs use **4 layers**. This is provisional; the tuning
+    can revisit it. On average 10% of G1 piece pairs are not connected at
+    all, typically pieces with no attack or defense relation in any
+    position.
+- **Graph caches.** `uv run python run.py --graphs --graph g1` (and `g0`)
+  builds the graphs of the 100k training sample and the 30k validation
+  subsample and caches them under `cache/graphs/` (gitignored):
+  - G1: 2.9 GB + 0.9 GB, about 3.5 minutes with 12 processes.
+  - G0: 1.0 GB + 0.3 GB, about 2.5 minutes.
+  - Training loads a cache in seconds.
+  - **Memory warning:** building the 100k G1 graphs peaked at about 15 GB of
+    RAM, because all graphs are held in memory before they are collated.
+    That is fine on a 16 GB machine for this sample, but a larger training
+    sample, or the test sets (300k and 510k puzzles), needs building in
+    chunks first.
 
 ### 2026-11-01: graph builder for G0 and G1, with tests
 

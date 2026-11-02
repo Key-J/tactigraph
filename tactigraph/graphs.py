@@ -97,15 +97,39 @@ Node features (``NODE_FEATURES``)
 Read sizes from the constants below instead of hard-coding them; the model
 follows them automatically. ``BUILDER_VERSION`` changes whenever the content of
 the graphs changes, and is part of the cache folder name.
+
+Many graphs at once, and caching
+--------------------------------
+``build_graphs`` builds a sample's graphs with several processes, and
+``load_or_build_graphs`` caches them as one collated file under
+``cache/graphs/`` (a ``PuzzleGraphs`` dataset, which PyG's ``DataLoader``
+batches directly)::
+
+    graphs = load_or_build_graphs(train, "train", "g1", processes=12)
+    loader = DataLoader(graphs, batch_size=128, shuffle=True)
+
+``run_pilot`` measures sizes, build speed, memory and hop distances
+(``run.py --pilot``). All graphs of a sample are held in memory while they are
+collated: about 15 GB of RAM at the peak for 100k G1 graphs.
 """
 
+import pickle
+import time
+from multiprocessing import Pool
+from pathlib import Path
+
 import chess
+import numpy as np
+import pandas as pd
 import torch
 import torch.nn.functional as F
-from torch_geometric.data import HeteroData
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import shortest_path
+from torch_geometric.data import HeteroData, InMemoryDataset
 from torch_geometric.utils import degree
+from tqdm.auto import tqdm
 
-from tactigraph.data import mirror_uci
+from tactigraph.data import LABEL_REVISION, SPLIT_VERSION, mirror_uci
 
 # Which positions a graph includes: G0 = setup transition only, G1 = G0 plus
 # the solution line, G2 = G1 plus branches at the solver's decisions.
@@ -114,6 +138,9 @@ GRAPH_VARIANTS = ("g0", "g1", "g2")
 # Version of the graph content; bump it whenever puzzle_to_graph changes what
 # it produces, so cached graphs from older code are never reused.
 BUILDER_VERSION = 1
+
+# Built graphs are cached under <repo>/cache/graphs (gitignored).
+CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "graphs"
 
 PIECE = "piece"
 POSITION = "position"
@@ -162,6 +189,16 @@ def _feature_slices(widths: dict) -> dict:
 
 # Column slice of every node feature, e.g. x[:, NODE_SLICES["mobility"]].
 NODE_SLICES = _feature_slices(NODE_FEATURES)
+# A readable name for every column of x, in order (for tables and analysis).
+NODE_COLUMN_NAMES = (
+    [f"piece_{name}" for name in PIECE_TYPES]
+    + ["side"]
+    + [f"file_{letter}" for letter in "abcdefgh"]
+    + [f"rank_{number}" for number in range(1, 9)]
+    + ["value"]
+    + [f"{rel}_{direction}" for rel in RULE_RELATIONS for direction in ("in", "out")]
+    + ["legal_moves", "safe_moves", "checking_moves", "time_step", "is_branch"]
+)
 
 # Columns of edge_attr per relation, in order: feature name -> width.
 EDGE_FEATURES = {
@@ -787,6 +824,210 @@ def check_graph(data: HeteroData, row) -> None:
             legal = list(board.legal_moves)
             assert mobility[mine, 0].sum() == len(legal), f"{pid}: legal-move total at position {p}"
             assert mobility[mine, 2].sum() == sum(board.gives_check(m) for m in legal), f"{pid}: checks at {p}"
+
+
+# ---------------------------------------------------------------------------
+# Building many graphs, caching them, and the pilot statistics
+# ---------------------------------------------------------------------------
+
+
+def _build_pickled(job: tuple) -> bytes:
+    """Build one graph in a worker process and return it pickled.
+
+    Graphs travel back to the main process as plain pickled bytes: sending
+    tensors directly would make torch share each one through a separate file
+    descriptor, which runs out with tens of thousands of small graphs.
+
+    Args:
+        job: ``(row dict, variant, mobility)``.
+
+    Returns:
+        ``pickle.dumps`` of the graph.
+    """
+    row, variant, mobility = job
+    return pickle.dumps(puzzle_to_graph(row, variant, mobility))
+
+
+def build_graphs(rows: pd.DataFrame, variant: str, mobility: bool = True, processes: int = 1) -> list:
+    """Build the graphs of many puzzles, in parallel if asked.
+
+    Args:
+        rows: Puzzle table (e.g. from ``select_puzzles``) with columns
+            ``PuzzleId``, ``FEN``, ``Moves`` and ``Rating``.
+        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        mobility: Passed to ``puzzle_to_graph``.
+        processes: Worker processes; 1 builds in this process.
+
+    Returns:
+        List of graphs, in the order of ``rows``.
+    """
+    records = rows[["PuzzleId", "FEN", "Moves", "Rating"]].to_dict("records")
+    jobs = [(record, variant, mobility) for record in records]
+    bar = dict(total=len(jobs), desc=f"building {variant} graphs", unit="graph", mininterval=10)
+    if processes > 1:
+        with Pool(processes) as pool:
+            return [pickle.loads(blob) for blob in tqdm(pool.imap(_build_pickled, jobs, chunksize=256), **bar)]
+    return [puzzle_to_graph(*job) for job in tqdm(jobs, **bar)]
+
+
+class PuzzleGraphs(InMemoryDataset):
+    """Puzzle graphs collated into one block of tensors, loaded from a cache file.
+
+    Indexing returns one ``HeteroData`` graph; the dataset works with PyG's
+    ``DataLoader``. Create caches with ``load_or_build_graphs``.
+
+    Args:
+        path: A file written by ``InMemoryDataset.save`` (see
+            ``load_or_build_graphs``).
+        transform: Optional function applied to each graph when it is
+            accessed.
+    """
+
+    def __init__(self, path, transform=None):
+        super().__init__(root=None, transform=transform)
+        self.load(str(path), data_cls=HeteroData)
+
+    @property
+    def puzzle_ids(self) -> list:
+        """The puzzle IDs of the graphs, in dataset order."""
+        return list(self._data.puzzle_id)
+
+
+def graph_cache_path(split: str, n: int, variant: str, mobility: bool = True, cache_dir=CACHE_DIR) -> Path:
+    """Return where the graphs of one puzzle sample are cached.
+
+    The folder name holds the dataset revision, the split version and the
+    builder version, so graphs built from other data or by older code are
+    never reused; the file name holds the variant, the mobility switch, the
+    split and the sample size.
+
+    Args:
+        split: Split name, e.g. ``"train"``.
+        n: Sample size (the first n puzzles of ``select_puzzles``).
+        variant: Graph variant.
+        mobility: Whether the mobility columns are filled.
+        cache_dir: Root cache folder.
+
+    Returns:
+        Path of the cache file.
+    """
+    folder = Path(cache_dir) / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}"
+    return folder / f"{variant}{'' if mobility else '_nomob'}_{split}_{n}.pt"
+
+
+def load_or_build_graphs(
+    rows: pd.DataFrame, split: str, variant: str, mobility: bool = True, processes: int = 1, cache_dir=CACHE_DIR
+) -> PuzzleGraphs:
+    """Load a sample's graphs from the cache, building and caching them first if needed.
+
+    Args:
+        rows: The puzzle sample, e.g. ``select_puzzles(table, "train", n=TRAIN_SAMPLE)``.
+        split: Its split name (part of the cache file name).
+        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        mobility: Passed to ``puzzle_to_graph``.
+        processes: Worker processes for building.
+        cache_dir: Root cache folder.
+
+    Returns:
+        The graphs, in the order of ``rows``.
+
+    Raises:
+        AssertionError: If a cached file holds other puzzles than ``rows``.
+    """
+    path = graph_cache_path(split, len(rows), variant, mobility, cache_dir)
+    if not path.exists():
+        graphs = build_graphs(rows, variant, mobility, processes)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        unfinished = path.with_suffix(".unfinished")
+        InMemoryDataset.save(graphs, str(unfinished))
+        unfinished.replace(path)  # an interrupted write never leaves a half-written cache
+    dataset = PuzzleGraphs(path)
+    expected = rows["PuzzleId"].astype(str).tolist()
+    assert dataset.puzzle_ids == expected, f"{path} holds other puzzles; delete it to rebuild"
+    return dataset
+
+
+def graph_statistics(data: HeteroData) -> dict:
+    """Size and reach of one graph, for the pilot.
+
+    Hop distances are measured on the undirected union of all message-passing
+    relations (as the model sees it: every relation has a reverse), between
+    pairs of piece nodes that are connected at all. A model with L layers
+    lets information travel L hops before pooling, so the share of pairs
+    farther than 3 hops tells whether a 4th layer could matter.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+
+    Returns:
+        Dict with ``positions``, ``pieces``, ``edges`` (all relations,
+        reverses included), one ``edges_<relation>`` count per forward
+        relation, ``mean_hops`` and ``share_beyond_3_hops`` /
+        ``share_beyond_4_hops`` among connected piece pairs, and
+        ``disconnected_share`` (pairs with no path at all).
+    """
+    num_nodes = data[PIECE].num_nodes
+    stats = {"positions": data[POSITION].num_nodes, "pieces": num_nodes}
+    sources, targets = [], []
+    for rel in RELATIONS:
+        index = data[PIECE, rel, PIECE].edge_index
+        stats[f"edges_{rel}"] = index.size(1)
+        sources.append(index[0])
+        targets.append(index[1])
+    stats["edges"] = 2 * sum(stats[f"edges_{rel}"] for rel in RELATIONS)
+    source, target = torch.cat(sources).numpy(), torch.cat(targets).numpy()
+    adjacency = coo_matrix((np.ones(len(source)), (source, target)), shape=(num_nodes, num_nodes))
+    hops = shortest_path(adjacency, directed=False, unweighted=True)
+    pairs = hops[np.triu_indices(num_nodes, k=1)]
+    connected = pairs[np.isfinite(pairs)]
+    stats["mean_hops"] = float(connected.mean()) if len(connected) else 0.0
+    stats["share_beyond_3_hops"] = float((connected > 3).mean()) if len(connected) else 0.0
+    stats["share_beyond_4_hops"] = float((connected > 4).mean()) if len(connected) else 0.0
+    stats["disconnected_share"] = float(1 - len(connected) / len(pairs)) if len(pairs) else 0.0
+    return stats
+
+
+def run_pilot(rows: pd.DataFrame, variants=("g0", "g1"), processes: int = 1, timing_sample: int = 500) -> pd.DataFrame:
+    """Measure graph sizes, build speed, memory and hop distances on a sample.
+
+    Args:
+        rows: The pilot puzzles (e.g. the first 5,000 of the training sample).
+        variants: Graph variants to measure.
+        processes: Worker processes for building the whole sample.
+        timing_sample: How many puzzles to build in a single process to
+            measure the build time per graph.
+
+    Returns:
+        One row per variant and statistic (``mean``, ``median``, ``p95``,
+        ``max`` of each ``graph_statistics`` entry), plus the measured
+        ``ms_per_graph`` (one process), ``seconds_parallel`` (the whole sample
+        with ``processes`` workers) and ``bytes_per_graph`` (size of the
+        collated tensors, which is what a cache holds in memory and on disk).
+    """
+    tables = []
+    for variant in variants:
+        start = time.perf_counter()
+        for _, row in rows.head(timing_sample).iterrows():
+            puzzle_to_graph(row, variant)
+        ms_per_graph = 1000 * (time.perf_counter() - start) / min(timing_sample, len(rows))
+        start = time.perf_counter()
+        graphs = build_graphs(rows, variant, processes=processes)
+        seconds_parallel = time.perf_counter() - start
+        collated, _ = InMemoryDataset.collate(graphs)
+        num_bytes = sum(
+            value.numel() * value.element_size()
+            for store in collated.stores
+            for value in store.values()
+            if torch.is_tensor(value)
+        )
+        stats = pd.DataFrame([graph_statistics(graph) for graph in graphs])
+        table = stats.describe(percentiles=[0.5, 0.95]).loc[["mean", "50%", "95%", "max"]].T
+        table.columns = ["mean", "median", "p95", "max"]
+        table.loc["ms_per_graph"] = ms_per_graph
+        table.loc["seconds_parallel"] = seconds_parallel
+        table.loc["bytes_per_graph"] = num_bytes / len(graphs)
+        tables.append(table.assign(variant=variant))
+    return pd.concat(tables).rename_axis("statistic").reset_index().set_index(["variant", "statistic"])
 
 
 # ---------------------------------------------------------------------------
