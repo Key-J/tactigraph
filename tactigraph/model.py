@@ -41,6 +41,17 @@ Typical use::
 ``tactigraph.train.train_model`` trains it; ``run.py --model gnn`` does
 everything end to end.
 
+Architecture variants (``run.py --arch``; the defaults are the proposal's
+model):
+
+* ``relation_aggr``: how the per-relation messages are combined, ``"sum"``
+  (default, eq. (1)), ``"mean"`` or ``"max"``.
+* ``conv``: ``"transformer"`` (default) or ``"gatv2"``, a GATv2 attention per
+  relation (edge features in the attention scores only).
+* ``jumping_knowledge``: pool the concatenation of every layer's piece
+  embeddings (projected back to the hidden width) instead of only the last
+  layer's.
+
 Parameter counts: PyG's ``TransformerConv`` allocates ``lin_skip`` weights
 even with ``root_weight=False`` and never uses them (they get no gradient), so
 ``count_parameters`` leaves them out.
@@ -49,7 +60,7 @@ even with ``root_weight=False`` and never uses them (they get no gradient), so
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch_geometric.nn import HeteroConv, TransformerConv
+from torch_geometric.nn import GATv2Conv, HeteroConv, TransformerConv
 from torch_geometric.utils import scatter
 
 from tactigraph.graphs import EDGE_DIMS, EDGE_TYPES, MEMBERSHIP_EDGE, NODE_DIM, PIECE, POSITION
@@ -107,21 +118,38 @@ class RelationalTransformerLayer(nn.Module):
         heads: Attention heads per relation.
         dropout: Dropout rate on the update (and inside the feed-forward block).
         feed_forward: Add the feed-forward block.
+        relation_aggr: How the relations' messages are combined: ``"sum"``
+            (eq. (1)), ``"mean"`` or ``"max"``.
+        conv: ``"transformer"`` (``TransformerConv``, eq. (1)) or
+            ``"gatv2"`` (``GATv2Conv``, an architecture variant).
     """
 
-    def __init__(self, hidden: int, heads: int, dropout: float, feed_forward: bool = False):
+    def __init__(
+        self,
+        hidden: int,
+        heads: int,
+        dropout: float,
+        feed_forward: bool = False,
+        relation_aggr: str = "sum",
+        conv: str = "transformer",
+    ):
         super().__init__()
         if hidden % heads:
             raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
-        self.conv = HeteroConv(
-            {
-                edge_type: TransformerConv(
-                    hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], root_weight=False
+        if relation_aggr not in ("sum", "mean", "max") or conv not in ("transformer", "gatv2"):
+            raise ValueError(f"unknown relation_aggr {relation_aggr!r} or conv {conv!r}")
+
+        def make_conv(edge_type):
+            """One relation's convolution, writing ``heads`` x ``hidden // heads`` features."""
+            if conv == "gatv2":
+                return GATv2Conv(
+                    hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], add_self_loops=False
                 )
-                for edge_type in EDGE_TYPES
-            },
-            aggr="sum",  # sum over relations, as in eq. (1)
-        )
+            return TransformerConv(
+                hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], root_weight=False
+            )
+
+        self.conv = HeteroConv({edge_type: make_conv(edge_type) for edge_type in EDGE_TYPES}, aggr=relation_aggr)
         self.root = nn.Linear(hidden, hidden)  # W0, shared across relations
         self.norm = nn.LayerNorm(hidden)
         self.dropout = nn.Dropout(dropout)
@@ -195,6 +223,10 @@ class TactiGraphGNN(nn.Module):
         target_sd: Training standard deviation of the ratings (s_y).
         feature_stats: Output of ``feature_statistics`` on the training
             graphs; ``None`` leaves the features unscaled (for tests).
+        relation_aggr: Passed to every layer (architecture variant).
+        conv: Passed to every layer (architecture variant).
+        jumping_knowledge: Pool all layers' piece embeddings (concatenated
+            and projected back to ``hidden``) instead of the last layer's.
     """
 
     def __init__(
@@ -207,6 +239,9 @@ class TactiGraphGNN(nn.Module):
         target_mean: float = 0.0,
         target_sd: float = 1.0,
         feature_stats: dict | None = None,
+        relation_aggr: str = "sum",
+        conv: str = "transformer",
+        jumping_knowledge: bool = False,
     ):
         super().__init__()
         # Fixed (not learned) input standardization and target scale, stored
@@ -225,8 +260,12 @@ class TactiGraphGNN(nn.Module):
 
         self.encoder = nn.Linear(NODE_DIM, hidden)
         self.layers = nn.ModuleList(
-            RelationalTransformerLayer(hidden, heads, dropout, feed_forward) for _ in range(num_layers)
+            RelationalTransformerLayer(hidden, heads, dropout, feed_forward, relation_aggr, conv)
+            for _ in range(num_layers)
         )
+        # Jumping knowledge: the readout sees every layer's embedding (the input
+        # projection included), concatenated and projected back to ``hidden``.
+        self.jumping_knowledge = nn.Linear((num_layers + 1) * hidden, hidden) if jumping_knowledge else None
         self.piece_pool = GatedSumPool(hidden)  # pieces -> position vectors
         self.main_pool = GatedSumPool(hidden)  # main-line positions -> graph vector
         self.branch_pool = GatedSumPool(hidden)  # branch positions -> graph vector
@@ -250,8 +289,12 @@ class TactiGraphGNN(nn.Module):
             for edge_type in EDGE_TYPES
         }
         h = self.encoder(x)
+        layer_outputs = [h]
         for layer in self.layers:
             h = layer(h, edge_index_dict, edge_attr_dict)
+            layer_outputs.append(h)
+        if self.jumping_knowledge is not None:
+            h = self.jumping_knowledge(torch.cat(layer_outputs, dim=1))
 
         # Pieces -> positions, along the membership edges.
         piece, position = batch[MEMBERSHIP_EDGE].edge_index

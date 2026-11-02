@@ -67,3 +67,25 @@ def test_training_loop_reduces_the_loss_and_keeps_the_best_epoch(tmp_path):
     assert list(preds["puzzle_id"]) == [g.puzzle_id for g in graphs]
     rmse = float(((torch.tensor(preds["y_pred"].to_numpy()) - ratings) ** 2).mean().sqrt())
     assert abs(rmse - history["val_rmse"].min()) < 1e-3  # the model holds the best epoch's weights
+
+
+def test_default_model_is_unchanged_by_the_variant_options():
+    """The proposal's model keeps its exact size: 2,201,601 parameters at width 128, 4 layers."""
+    assert count_parameters(TactiGraphGNN(hidden=128, num_layers=4, heads=4)) == 2_201_601
+
+
+def test_architecture_variants_run():
+    """Mean/max aggregation over relations, GATv2 and jumping knowledge: one rating per graph, gradients flow."""
+    batch = next(iter(DataLoader([make_dummy_graph("g1", seed=i) for i in range(4)], batch_size=4)))
+    for options in (
+        {"relation_aggr": "mean"},
+        {"relation_aggr": "max"},
+        {"conv": "gatv2"},
+        {"jumping_knowledge": True},
+    ):
+        torch.manual_seed(0)
+        model = TactiGraphGNN(hidden=32, num_layers=2, heads=4, target_mean=1500, target_sd=400, **options)
+        out = model(batch)
+        assert out.shape == (4,) and torch.isfinite(out).all(), options
+        out.sum().backward()
+        assert model.encoder.weight.grad is not None, options

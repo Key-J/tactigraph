@@ -26,6 +26,24 @@ baseline.
 
 ## Log
 
+### 2026-11-02: H1 and architecture variants ready to run
+
+- **H1** (`--ablation norule`), from the proposal: G1 without the attacks,
+  defends and x-ray edges, but with every node feature kept (including how
+  many pieces each piece attacks or defends). It tests whether passing
+  messages along chess relations helps, beyond knowing the counts. Its
+  caches and 3 seeds are queued right after the tuned G0/G1 seeds.
+- **Architecture variants** (`--arch`, our own extras after the proposal's
+  experiments), each one change on top of the tuned G1 settings:
+  - `aggrmean`, `aggrmax`: combine the relations' messages by mean or max
+    instead of a sum;
+  - `gatv2`: GATv2 attention per relation instead of the transformer
+    convolution;
+  - `jk`: jumping-knowledge readout.
+
+  Tested (they train, and the default model is unchanged: still 2,201,601
+  parameters); not run yet.
+
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
 
 - **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has

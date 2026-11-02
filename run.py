@@ -58,6 +58,14 @@ MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
 GRAPH_CHOICES = ("g0", "g1", "g2")
 # GNN input ablations (--ablation): H1 drops the rule edges; nomob zeroes the mobility features.
 ABLATIONS = ("norule", "nomob")
+# GNN architecture variants (--arch), each one change to the model's settings
+# (see tactigraph/model.py); they reuse the settings tuned for G1.
+ARCH_VARIANTS = {
+    "aggrmean": {"relation_aggr": "mean"},
+    "aggrmax": {"relation_aggr": "max"},
+    "gatv2": {"conv": "gatv2"},
+    "jk": {"jumping_knowledge": True},
+}
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
@@ -72,7 +80,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     Returns:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
         ``evaluate``, ``analyze``, ``model``, ``graph``, ``ablation``,
-        ``tune``, ``seed`` and ``workers``.
+        ``arch``, ``tune``, ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -128,6 +136,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--arch",
+        choices=list(ARCH_VARIANTS),
+        help=(
+            "GNN architecture variant: aggrmean / aggrmax = mean / max instead of sum over relations, "
+            "gatv2 = GATv2 attention per relation, jk = jumping-knowledge readout"
+        ),
+    )
+    parser.add_argument(
         "--tune",
         action="store_true",
         help=(
@@ -157,11 +173,13 @@ def get_run_name(args: argparse.Namespace) -> str:
 
     Returns:
         ``"<graph>_seed<seed>"`` for the GNN (e.g. ``g1_seed0``), with the
-        ablation added when there is one (``g1-norule_seed0``), otherwise
+        ablation or architecture variant added when there is one
+        (``g1-norule_seed0``, ``g1-aggrmean_seed0``), otherwise
         ``"<model>_seed<seed>"`` (e.g. ``b2_seed0``).
     """
     if args.model == "gnn":
         prefix = f"{args.graph}-{args.ablation}" if args.ablation else args.graph
+        prefix += f"-{args.arch}" if args.arch else ""
     else:
         prefix = args.model
     return f"{prefix}_seed{args.seed}"
@@ -228,6 +246,10 @@ GNN_SETTINGS = {
     "batch_size": 128,
     "max_epochs": 40,
     "patience": 5,
+    # Architecture: the proposal's model (see ARCH_VARIANTS for the variants).
+    "relation_aggr": "sum",
+    "conv": "transformer",
+    "jumping_knowledge": False,
 }
 # The GNN search (run.py --model gnn --tune): tuned on G1, and the winner is
 # reused for every GNN variant (decided 2026-11-01). The grid leans towards
@@ -431,6 +453,9 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
         heads=settings["heads"],
         dropout=settings["dropout"],
         feed_forward=settings["feed_forward"],
+        relation_aggr=settings["relation_aggr"],
+        conv=settings["conv"],
+        jumping_knowledge=settings["jumping_knowledge"],
         target_mean=ratings.mean(),
         target_sd=ratings.std(),
         feature_stats=feature_statistics(train_graphs),
@@ -476,6 +501,9 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     from tactigraph.train import predict
 
     settings, source = gnn_settings()
+    if args.arch:  # one architecture change on top of the (tuned) settings
+        settings = {**settings, **ARCH_VARIANTS[args.arch]}
+        source += f" + --arch {args.arch}"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
     train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers, args.ablation)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
@@ -510,8 +538,8 @@ def tune_gnn(args: argparse.Namespace) -> None:
     from tactigraph.model import count_parameters
     from tactigraph.train import append_trial, finished_trials, sample_configurations
 
-    if args.graph != "g1" or args.ablation:
-        raise SystemExit("the GNN search runs on G1 (no ablation); its result is reused for every GNN variant")
+    if args.graph != "g1" or args.ablation or args.arch:
+        raise SystemExit("the GNN search runs on G1 (no ablation or variant); its result is reused for every GNN")
     search_path = TUNING_DIR / "gnn_search.csv"
     configurations = sample_configurations(GNN_SEARCH_SPACE, TUNING_BUDGET, seed=0)
     done = finished_trials(search_path)

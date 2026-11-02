@@ -158,6 +158,11 @@ so far: `b1`, `b2` and `gnn`.
   resumes where it stopped. The winner, `results/tuning/gnn_best.json`, is
   then used by every GNN run, G0 and G1 alike; until it exists, runs use
   `GNN_SETTINGS`.
+- **Architecture variants** (`--arch`): `aggrmean` and `aggrmax` combine the
+  relations' messages by mean or max instead of a sum; `gatv2` uses a GATv2
+  attention per relation instead of the transformer convolution; `jk` pools
+  every layer's embeddings (jumping knowledge). Each is one change on top of
+  the tuned settings; runs are named e.g. `g1-aggrmean_seed0`.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
   many pieces each piece attacks or defends); `nomob` zeroes the mobility
