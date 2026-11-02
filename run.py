@@ -549,56 +549,84 @@ def tune_gnn(args: argparse.Namespace) -> None:
     print(f"best: trial {best_trial} -> {GNN_BEST_PATH}")
 
 
-# First-run B3 settings (provisional, not tuned yet). The loop budget matches
-# the GNN search (at most 30 epochs, patience 5); fine-tuning uses Maia-2's own
-# training learning rate, the from-scratch control a higher one.
+# First-run B3 settings (provisional), used until a B3 search has written
+# results/tuning/<model>_best.json. The loop budget matches the GNN search (at
+# most 30 epochs, patience 5); fine-tuning starts at Maia-2's own training
+# learning rate, the from-scratch control at a higher one.
 B3_SETTINGS = {
     "lr": {"b3": 1e-4, "b3-scratch": 3e-4},
     "weight_decay": 1e-5,
     "dropout": 0.1,
+    "aux_weight": 0.1,
+    "gru_hidden": 512,
     "batch_size": 128,
     "max_epochs": 30,
     "patience": 5,
     "schedule": "none",
 }
+# B3's search (run.py --model b3|b3-scratch --tune): the same budget as the GNN
+# (TUNING_BUDGET configurations, search seed 0), drawn for each variant. On a
+# laptop GPU one B3 trial takes about an hour, so a full search is a job for a
+# bigger machine.
+B3_SEARCH_SPACE = {
+    "lr": [3e-5, 1e-4, 3e-4],
+    "weight_decay": [1e-5, 1e-4, 1e-3],
+    "dropout": [0.1, 0.2, 0.3],
+    "aux_weight": [0.05, 0.1, 0.3],
+    "gru_hidden": [256, 512],
+    "schedule": ["none", "cosine"],
+}
 
 
-def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
-    """Baseline B3: Maia-2 + bidirectional GRU, fine-tuned (``b3``) or from scratch (``b3-scratch``).
-
-    Trains with the shared loop (``tactigraph.train.train_model``), the
-    model's auxiliary Maia-2 cross-entropy added to the loss, early stopping
-    on the validation subsample. Saves the best weights and the settings to
-    ``checkpoints/<run name>/`` and the per-epoch history to
-    ``results/logs/<run name>.csv``.
+def b3_settings(model: str) -> tuple:
+    """The settings a B3 run uses: its search's winner if it exists, else the first-run ones.
 
     Args:
-        args: Options from ``parse_args`` (``model``, ``seed``, ``workers``).
-        run_name: Name of the run, e.g. ``b3_seed0``.
+        model: ``"b3"`` or ``"b3-scratch"``.
 
     Returns:
-        The predictions for the validation subsample (columns ``puzzle_id``,
-        ``y_pred``).
+        ``(settings, source)``: the settings dict and where it came from.
+    """
+    settings = {**B3_SETTINGS, "lr": B3_SETTINGS["lr"][model]}
+    best_path = TUNING_DIR / f"{model}_best.json"
+    if best_path.exists():
+        return {**settings, **json.loads(best_path.read_text())}, f"tuned ({best_path.name})"
+    return settings, "first-run defaults (no search results yet)"
+
+
+def train_b3(settings: dict, model_name: str, train, val, seed: int, checkpoint_path=None) -> tuple:
+    """Build and train one B3 network (Maia-2 + bidirectional GRU).
+
+    Args:
+        settings: A dict with the keys of ``B3_SETTINGS`` (``lr`` a number).
+        model_name: ``"b3"`` (start from the pretrained weights) or
+            ``"b3-scratch"``.
+        train: Training puzzles (rows of the puzzle table).
+        val: Validation puzzles, used for early stopping.
+        seed: Random seed.
+        checkpoint_path: Where to save the best weights; ``None`` keeps them
+            in memory only (used by the search).
+
+    Returns:
+        ``(model, history, val_loader)``.
     """
     from tactigraph.maia import MaiaGRU, MaiaPuzzles, maia_loader
     from tactigraph.model import count_parameters
-    from tactigraph.train import device, predict, set_seed, train_model
+    from tactigraph.train import device, set_seed, train_model
 
-    settings = {**B3_SETTINGS, "lr": B3_SETTINGS["lr"][args.model]}
-    print(f"{run_name}: settings {settings}", flush=True)
-    train, val = load_samples(args.workers)
     ratings = train["Rating"].to_numpy(dtype=float)
     train_loader = maia_loader(MaiaPuzzles(train), settings["batch_size"], shuffle=True, workers=LOADER_WORKERS)
     val_loader = maia_loader(MaiaPuzzles(val), 2 * settings["batch_size"], workers=LOADER_WORKERS)
-    set_seed(args.seed)
+    set_seed(seed)
     model = MaiaGRU(
-        pretrained=args.model == "b3",
+        pretrained=model_name == "b3",
         target_mean=ratings.mean(),
         target_sd=ratings.std(),
+        gru_hidden=settings["gru_hidden"],
         dropout=settings["dropout"],
+        aux_weight=settings["aux_weight"],
     )
     print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
-    checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     history = train_model(
         model,
         train_loader,
@@ -611,10 +639,94 @@ def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         schedule=settings["schedule"],
         checkpoint_path=checkpoint_path,
     )
+    return model, history, val_loader
+
+
+def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
+    """Baseline B3: Maia-2 + bidirectional GRU, fine-tuned (``b3``) or from scratch (``b3-scratch``).
+
+    Trains with the shared loop (``tactigraph.train.train_model``), the
+    model's auxiliary Maia-2 cross-entropy added to the loss, early stopping
+    on the validation subsample, with the settings from ``b3_settings``.
+    Saves the best weights and the settings to ``checkpoints/<run name>/``
+    and the per-epoch history to ``results/logs/<run name>.csv``.
+
+    Args:
+        args: Options from ``parse_args`` (``model``, ``seed``, ``workers``).
+        run_name: Name of the run, e.g. ``b3_seed0``.
+
+    Returns:
+        The predictions for the validation subsample (columns ``puzzle_id``,
+        ``y_pred``).
+    """
+    from tactigraph.train import predict
+
+    settings, source = b3_settings(args.model)
+    print(f"{run_name}: settings {source}: {settings}", flush=True)
+    train, val = load_samples(args.workers)
+    checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
+    model, history, val_loader = train_b3(settings, args.model, train, val, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     history.to_csv(LOGS_DIR / f"{run_name}.csv", index=False)
     return predict(model, val_loader)
+
+
+def tune_b3(args: argparse.Namespace) -> None:
+    """Search B3's settings (``b3`` or ``b3-scratch``): ``TUNING_BUDGET`` configurations, resumable.
+
+    Works like ``tune_gnn``: configurations from ``B3_SEARCH_SPACE`` (search
+    seed 0), each trained once with seed 0 and early stopping on the
+    validation subsample; every finished trial is appended at once to
+    ``results/tuning/<model>_search.csv`` (history in
+    ``results/tuning/<model>_trials/``), a rerun skips finished trials, and
+    the winner is written to ``results/tuning/<model>_best.json``.
+
+    Args:
+        args: Options from ``parse_args`` (``model``, ``workers``).
+    """
+    import time
+
+    import torch
+
+    from tactigraph.model import count_parameters
+    from tactigraph.train import append_trial, finished_trials, sample_configurations
+
+    search_path = TUNING_DIR / f"{args.model}_search.csv"
+    configurations = sample_configurations(B3_SEARCH_SPACE, TUNING_BUDGET, seed=0)
+    done = finished_trials(search_path)
+    print(f"{args.model} search: {len(configurations)} configurations, {len(done)} already finished", flush=True)
+    if len(done) < len(configurations):
+        (TUNING_DIR / f"{args.model}_trials").mkdir(parents=True, exist_ok=True)
+        train, val = load_samples(args.workers)
+        base = {**B3_SETTINGS, "lr": B3_SETTINGS["lr"][args.model]}  # the search starts from the defaults
+        for trial, configuration in enumerate(configurations):
+            if trial in done:
+                continue
+            settings = {**base, **configuration}
+            print(f"trial {trial}: {configuration}", flush=True)
+            start = time.perf_counter()
+            model, history, _ = train_b3(settings, args.model, train, val, seed=0)
+            best = history.loc[history["val_rmse"].idxmin()]
+            append_trial(
+                search_path,
+                {
+                    "trial": trial,
+                    **configuration,
+                    "val_rmse": round(float(best["val_rmse"]), 2),
+                    "best_epoch": int(best["epoch"]),
+                    "epochs": len(history),
+                    "minutes": round((time.perf_counter() - start) / 60, 1),
+                    "parameters": count_parameters(model),
+                },
+            )
+            history.to_csv(TUNING_DIR / f"{args.model}_trials" / f"trial_{trial:02d}.csv", index=False)
+            del model
+            torch.cuda.empty_cache()
+    results = pd.read_csv(search_path).sort_values("val_rmse")
+    best_trial = int(results.iloc[0]["trial"])
+    (TUNING_DIR / f"{args.model}_best.json").write_text(json.dumps(configurations[best_trial], indent=2) + "\n")
+    print(results.head(5).to_string(index=False))
 
 
 def evaluate_all(workers: int) -> pd.DataFrame:
@@ -727,6 +839,9 @@ def main(argv=None) -> None:
             return
         preds = run_gnn(args, run_name)
     elif args.model in ("b3", "b3-scratch"):
+        if args.tune:  # --tune only searches the settings
+            tune_b3(args)
+            return
         preds = run_b3(args, run_name)
     else:
         raise SystemExit(f"Not implemented yet: --model {args.model}")

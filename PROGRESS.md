@@ -76,8 +76,13 @@ baseline.
   another job): it works end to end. Fine-tuned B3 reached 343 validation
   RMSE, from scratch 410. Measured about 400 puzzles/s, i.e. about 4 minutes
   per 100k-puzzle epoch.
-- **Not done yet:** real runs and B3's tuning (the same 20-configuration
-  budget as the GNN), after the GNN's core runs. The provisional choices
+- **Tuning:** `run.py --model b3 --tune` (likewise `b3-scratch`) runs the
+  same kind of resumable 20-configuration search as the GNN: learning rate,
+  weight decay, dropout, auxiliary weight, GRU size and schedule. **Compute
+  warning:** one B3 trial takes about an hour on the laptop GPU, so a full
+  search is about 20 GPU-hours per variant. The team should decide where to
+  run it (e.g. GCP).
+- **Not done yet:** real runs and B3's tuning, after the GNN's core runs. The provisional choices
   (10 positions, constant Elo 1500, auxiliary weight 0.1, learning rates) are
   listed for the team to confirm.
 
