@@ -26,6 +26,49 @@ baseline.
 
 ## Log
 
+### 2026-11-02: G2 and H2 results (seed 0, G1's tuned settings)
+
+- **Validation results** (the 30k subsample; the same 100k training puzzles).
+  The other rows are scored from copies of their prediction files
+  (`overnight-2` and `b3-maia2`), by the same `--evaluate`.
+
+  | model | runs | RMSE | MAE | bias |
+  |---|---|---|---|---|
+  | G1, solution line | 3 seeds | 254.7 ± 1.5 | 200.8 | +0 |
+  | **G2 Forcing** (checks, then captures) | 1 | **238.5** | **185.0** | −4 |
+  | G2 Random (same branch counts) | 1 | 255.7 | 200.8 | −1 |
+  | B3, Maia-2 fine-tuned (untuned) | 1 | 233.4 | 180.8 | −45 |
+
+- **G2 Forcing gains 16 RMSE over G1.** That is the largest gain from any
+  graph change so far.
+  - It is better in every rating band (by 9–31) and at every solution
+    length (by 6–17).
+  - It beats fine-tuned B3 in the 1600–2000 band (213 vs 234), on one-move
+    puzzles (186 vs 201), on sacrifices and on most mate themes. It is
+    nearly unbiased (−4, against B3's −45).
+  - It gains most on mating attacks (mate in 2 and 3, back-rank mates,
+    about −25) and gains about −15 on quiet moves, zugzwang and pawn
+    endgames. There it is still far behind B3 (+32, +79, +58); see
+    `team_decisions.md` G8.
+- **H2: the choice of moves is what matters, not the graph size.**
+  - G2 Random has exactly as many alternatives at each decision as Forcing,
+    so its graphs are just as large. It scores 255.7, level with G1, and is
+    worse than Forcing on every theme.
+  - This is also the proposal's shortcut check: the branch count alone
+    explains none of Forcing's gain.
+  - Random is better than G1 by about 5 on quiet moves, zugzwang and
+    defensive moves (its branches are the only ones with quiet
+    alternatives). That is small and within one-seed noise, but it points
+    the same way as G8.
+- **Training.** Forcing's validation RMSE kept improving, with epoch-to-epoch
+  noise of ±4–5: best 238.5 at epoch 13, stopped after epoch 18. Random was
+  best at epoch 13 and stopped after 18. Each run took 80–90 min at 4.3–5
+  min per epoch, holding about 7 GB of graphs in RAM.
+  - G2 Forcing may still be undersold by the shared stopping rule, and the
+    learning rate stays constant (`team_decisions.md` M6).
+- **To do:** seeds 1–2 for both policies, and B3's tuning, before these go
+  in a final table.
+
 ### 2026-11-02: G2 caches build in bounded memory
 
 - **Problem.** The first full G2 build (100k training and 30k validation
