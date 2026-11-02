@@ -80,7 +80,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
     Returns:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
-        ``evaluate``, ``analyze``, ``model``, ``graph``, ``branches``,
+        ``evaluate``, ``analyze``, ``figures``, ``model``, ``graph``, ``branches``,
         ``ablation``, ``arch``, ``tune``, ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
@@ -113,6 +113,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--analyze",
         action="store_true",
         help="error analysis of every prediction file on the validation subsample (results/analysis/)",
+    )
+    parser.add_argument(
+        "--figures",
+        action="store_true",
+        help="draw the graph-construction figures for the example puzzle (results/figures/)",
     )
     parser.add_argument(
         "--model",
@@ -166,7 +171,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="processes for CPU-bound steps (default: half the cores)",
     )
     args = parser.parse_args(argv)
-    standalone = args.data or args.pilot or args.graphs or args.evaluate or args.analyze or args.describe
+    standalone = (
+        args.data or args.pilot or args.graphs or args.evaluate or args.analyze or args.figures or args.describe
+    )
     if not standalone and args.model is None:
         parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
     return args
@@ -814,6 +821,23 @@ def evaluate_all(workers: int) -> pd.DataFrame:
 ANALYSIS_DIR = RESULTS_DIR / "analysis"
 
 
+FIGURES_DIR = RESULTS_DIR / "figures"
+
+
+def draw_figures() -> None:
+    """Draw the figures that explain the graph construction (``tactigraph.figures``).
+
+    Writes PDF and PNG versions to ``results/figures/``: the positions of G0,
+    G1 and G2 for the example puzzle, the rule edges inside one position, and
+    the whole G1 graph over time. Each is computed from the graph builder, so
+    rerunning this after a builder change keeps the figures in step.
+    """
+    from tactigraph.figures import make_figures  # local import: loads torch and matplotlib
+
+    for path in make_figures(FIGURES_DIR):
+        print(f"figure -> {path}")
+
+
 def analyze_validation(workers: int) -> None:
     """Break every model's validation error down by group of puzzles, with figures.
 
@@ -860,6 +884,9 @@ def main(argv=None) -> None:
         return
     if args.analyze:
         analyze_validation(args.workers)
+        return
+    if args.figures:
+        draw_figures()
         return
     if args.describe:
         describe_puzzle(args.describe, args.graph)

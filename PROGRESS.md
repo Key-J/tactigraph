@@ -34,6 +34,25 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-02: graph-construction figures, drawn from the builder
+
+- `uv run python run.py --figures` writes three figures to `results/figures/`
+  (PDF for LaTeX, PNG for the blog), all computed from `puzzle_to_graph` on
+  the Fig. 1 smothered mate. They are for the report's appendix and the
+  blog.
+  - `graph_positions`: the positions in G0, G1 and G2 (Forcing branches as a
+    tree of small boards).
+  - `graph_rule_edges`: the attacks, defends and x-ray edges inside s_1,
+    right after Qg8+.
+  - `graph_over_time`: the whole G1 graph, one row per piece and one column
+    per position, with identity, hub and move edges and the position nodes.
+- The edge colors pass the dataviz palette validator, and every edge type
+  also has its own line style, so the figures work in print and for
+  color-vision deficiency.
+- `tactigraph/figures.py`, with `tests/test_figures.py`: the files are
+  written, and the identity edges group the example's 43 node copies into
+  its 9 pieces.
+
 ### 2026-11-02: G2 and H2 results (seed 0, G1's tuned settings)
 
 - **Validation results** (the 30k subsample; the same 100k training puzzles).
