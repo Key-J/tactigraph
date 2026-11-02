@@ -81,7 +81,7 @@ order (rows fill in as the project progresses):
 | 2. Graphs and pilot | `uv run python run.py --pilot`, then `uv run python run.py --graphs --graph g1` (likewise `g0`) | `results/pilot_graphs.csv`; graph caches in `cache/graphs/` | works: pilot about 1 min; caches about 3.5 min (G1) and 2.5 min (G0) with 12 processes, 3.8 GB and 1.3 GB on disk, peak RAM 15 GB while building G1 |
 | 3. Baselines B1, B2 | `uv run python run.py --model b1`; `--model b2 --tune`, then `--model b2 --seed 0` (1, 2) | `results/preds/b1_seed0.csv`, `results/preds/b2_seed0.csv`, ...; `results/tuning/b2_search.csv`, `b2_best.json` | works: B1 seconds; B2 features about 1.5 min the first time (12 processes), search about 2 min, each seed under 1 min |
 | 4. GNN | `uv run python run.py --model gnn --tune` (search on G1), then `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`, seeds 1 and 2) | `results/tuning/gnn_search.csv`, `results/tuning/gnn_best.json`; `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/` | works: with the tuned settings 12–20 min per run on an RTX 5070 Ti laptop GPU (about 70 s per epoch, early stopping after 10–20 epochs); the search (20 trials) took 4.9 GPU-hours |
-| 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv` | after the milestone |
+| 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv`, `results/logs/b3_seed0.csv`, `checkpoints/b3_seed0/` | implemented and tested; the first run downloads Maia-2's 280 MB weights into `cache/maia2/`; about 140 s per epoch on an RTX 5070 Ti laptop GPU, about 25 min per run with early stopping |
 | 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 
 Hardware, run times and the exact list of runs behind each table will be added
@@ -163,6 +163,12 @@ so far: `b1`, `b2` and `gnn`.
   attention per relation instead of the transformer convolution; `jk` pools
   every layer's embeddings (jumping knowledge). Each is one change on top of
   the tuned settings; runs are named e.g. `g1-aggrmean_seed0`.
+- **B3** (`--model b3`, `--model b3-scratch`) is the Maia-2 + bidirectional
+  GRU core of the 2025 contest winner (`tactigraph/maia.py`), fine-tuned from
+  Maia-2's published weights or trained from scratch, through the same
+  training loop as the GNN. Each position of the puzzle's line goes through
+  Maia-2 exactly as Maia-2 was trained (from the side to move); the tests in
+  `tests/test_maia.py` check this against the `maia2` package itself.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
   many pieces each piece attacks or defends); `nomob` zeroes the mobility
@@ -208,7 +214,8 @@ run flows through the modules in this order:
    features) and `maia.py` (B3: the Maia-2 + GRU network at the core of the
    2025 contest winner, trained with the same loop). B3 is run twice:
    fine-tuned from pretrained weights as the state-of-the-art reference, and
-   from scratch as a like-for-like non-graph comparison.
+   from scratch as a non-graph comparison on the same data (it reads the
+   same line of moves, though not every piece of information G1 encodes).
 4. **Evaluation** (`evaluate.py`): every model writes its predictions to a CSV
    under `results/preds/`, and the metrics are computed from those files alone.
 

@@ -26,6 +26,43 @@ baseline.
 
 ## Log
 
+### 2026-11-02: B3's first real runs (seed 0, untuned first-run settings)
+
+- **Validation results** (the 30k subsample; the same 100k training puzzles).
+  The other models' rows come from the tuned runs on `overnight-2`, whose
+  prediction files were copied in and scored by the same `--evaluate`.
+
+  | model | runs | RMSE | MAE | Spearman ρ | bias |
+  |---|---|---|---|---|---|
+  | B2, LightGBM | 3 seeds | 281.2 ± 0.1 | 225.6 | 0.69 | +2 |
+  | G1, graph model | 3 seeds | 254.7 ± 1.5 | 200.8 | 0.77 | +0 |
+  | **B3, Maia-2 fine-tuned** | 1 | **233.4** | **180.8** | **0.82** | **−45** |
+  | B3 from scratch | 1 | 315.5 | 252.8 | 0.59 | −2 |
+
+- **Reading.**
+  - **Fine-tuned B3 is the strongest model** so far, 21 RMSE below G1. That
+    fits its role as the state-of-the-art reference: Maia-2 has learned from
+    millions of human games, which G1 never sees.
+  - **From scratch, B3 is 61 RMSE worse than G1**, although it has the same
+    puzzles and 8× the parameters (33.3M against 4.2M). Without pretraining,
+    the graph model is the better design.
+  - **Where B3 beats G1 most:** zugzwang (−95), pawn endgames (−72),
+    defensive moves (−47) and quiet moves (−47). Those are non-forcing
+    solutions, where a human-move prior knows how surprising the right move
+    is. The proposal expects G2's branches to help most on the same puzzles.
+  - **Where it doesn't:** on one-move puzzles (201 vs 202) and mates in one,
+    it ties with G1. It is worse than G1 in the 1600–2000 band (234 vs 222).
+  - **Fine-tuned B3 under-predicts by 45 points on average,** from +87 in the
+    800–1200 band to −403 above 2400. That is more than the other models'
+    usual pull towards the mean. It is a single, untuned run, stopped
+    early at epoch 3, so treat it as provisional.
+- **Runs:** each epoch takes about 140 s on the laptop GPU (100k puzzles).
+  - Fine-tuned: best at epoch 3, stopped after 8; 25 minutes.
+  - From scratch: 10 epochs; 25 minutes.
+  - Both overfit quickly (the training loss keeps falling, validation rises).
+- **Still open:** B3's tuning (about 20 GPU-hours per variant on the laptop)
+  and seeds 1–2; see `team_decisions.md`.
+
 ### 2026-11-02: H1 (G1 without rule edges)
 
 - **Result** (validation subsample, tuned G1 settings, 3 seeds): H1 scores
@@ -125,6 +162,65 @@ baseline.
 
   Tested (they train, and the default model is unchanged: still 2,201,601
   parameters); not run yet.
+### 2026-11-02: baseline B3 implemented (branch `b3-maia2`, not merged yet)
+
+- **What landed** (on the branch `b3-maia2`):
+  - `tactigraph/maia.py`: the Maia-2 + GRU core of the 2025 contest winner.
+    - Every position of the puzzle's line (s₋₁ with the setup move, then the
+      solution positions, up to 10) goes through Maia-2 exactly as Maia-2
+      was trained: from the side to move, mirrored when Black is to move.
+    - The bidirectional GRU (2 layers, hidden 512) reads, per position:
+      Maia-2's 1024-d embedding; how surprised Maia-2's move and auxiliary
+      heads are by the move played (their cross-entropies); and a move
+      embedding.
+    - A linear head predicts the rating, like the GNN. A small auxiliary
+      cross-entropy term (weight 0.1) keeps Maia-2's move predictions from
+      drifting during fine-tuning.
+  - `run.py --model b3` fine-tunes the published Maia-2 weights;
+    `--model b3-scratch` trains the same 33.4M-parameter network from
+    scratch.
+  - `maia2` is added to `pyproject.toml` with a torch override, because the
+    package declares `torch<2.9` but runs correctly under our torch.
+  - The shared training loop now also accepts models that return
+    `(ratings, auxiliary_loss)`; GNN training is unchanged.
+- **How it was checked** (`tests/test_maia.py`):
+  - The board tensors and legal-move masks equal the `maia2` package's own
+    preprocessing, for puzzles solved by White and by Black.
+  - On the Fig. 1 puzzle, our forward pass reproduces maia2's own move
+    probabilities and the numbers measured on 2026-10-12 (Qg8+ 45% at Elo
+    1100, 84% at 1900).
+  - A puzzle and its color-mirrored twin give identical inputs.
+  - Batching does not change predictions.
+  - **An independent reviewer** found no corrupting bug.
+    - Our inputs match maia2's training pipeline in 24,188 of 24,188 positions
+      (4,378 puzzles, including every castling, en passant and promotion
+      puzzle in the training sample, under mirroring).
+    - The GRU's final states equal per-puzzle unpadded runs, and batching
+      leaves predictions unchanged.
+    - The training loop is unchanged for the GNN.
+    - Its fixes are in:
+      - the whole line is used (a cap at 10 positions cut 0.4% of puzzles
+        short);
+      - the documentation now describes the surprise features exactly;
+      - Maia-2's unused value head is left out of the parameter count.
+- **Differences from G1 to report**, faithful to the original architecture:
+  - B3 never sees the position after the last move, and gets no explicit
+    capture, check or mate flags.
+  - Through the auxiliary loss, it gets extra supervision from the solution
+    moves that the GNN does not.
+- **Smoke run** (2,000 training puzzles, 2 epochs, sharing the GPU with
+  another job): it works end to end. Fine-tuned B3 reached 343 validation
+  RMSE, from scratch 410. Measured about 400 puzzles/s, i.e. about 4 minutes
+  per 100k-puzzle epoch.
+- **Tuning:** `run.py --model b3 --tune` (likewise `b3-scratch`) runs the
+  same kind of resumable 20-configuration search as the GNN: learning rate,
+  weight decay, dropout, auxiliary weight, GRU size and schedule. **Compute
+  warning:** one B3 trial takes about an hour on the laptop GPU, so a full
+  search is about 20 GPU-hours per variant. The team should decide where to
+  run it (e.g. GCP).
+- **Not done yet:** real runs and B3's tuning, after the GNN's core runs. The provisional choices
+  (10 positions, constant Elo 1500, auxiliary weight 0.1, learning rates) are
+  listed for the team to confirm.
 
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
 

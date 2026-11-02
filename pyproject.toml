@@ -19,6 +19,7 @@ dependencies = [
     "matplotlib==3.10.0",
     "huggingface-hub==1.33.0",  # pinned dataset download
     "tqdm==4.67.3",
+    "maia2==0.11.0",            # baseline B3 (Maia-2); see [tool.uv] below
 ]
 
 # Notebook tools for local scratch work, and pytest for the tests in tests/
@@ -34,6 +35,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["tactigraph"]
+
+# maia2 (baseline B3) declares torch<2.9, but runs correctly under our torch
+# (checked 2026-10-12: identical move predictions), so pin torch for it.
+[tool.uv]
+override-dependencies = ["torch==2.11.0"]
 
 # torch comes from PyTorch's CUDA 12.8 index on Linux and Windows (works on
 # RTX 50-series; also runs on CPU if a machine has no NVIDIA GPU), and from
