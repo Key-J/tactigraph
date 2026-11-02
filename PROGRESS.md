@@ -16,7 +16,7 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 - [x] 5k-puzzle pilot (graph sizes and speed) (2026-11-01, `results/pilot_graphs.csv`)
 - [x] Baselines B1 (training mean) and B2 (LightGBM) (2026-11-01)
 - [x] Evaluation: `evaluate.py` scores prediction files (validation subsample)
-- [x] GNN on G0 and G1: model, training loop, evaluation (first runs 2026-11-01; tuning and seeds 1–2 to do)
+- [x] GNN on G0 and G1: model, training loop, evaluation (tuned, 3 seeds each, 2026-11-02)
 
 After the milestone: B3 (Maia-2 + GRU, fine-tuned and from scratch), H1 (G1
 without rule edges), G2 branches and H2 (pilot-gated), error analysis, blog
@@ -25,6 +25,47 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-02: milestone results: tuned G0 and G1, three seeds each
+
+- **Validation results** (the 30k subsample; training on the 100k sample;
+  `results/metrics_val_summary.csv`):
+
+  | model | runs | RMSE | MAE | Spearman ρ |
+  |---|---|---|---|---|
+  | B1, training mean | 1 | 394.3 | 327.0 | – |
+  | B2, LightGBM (tuned, 20 configurations) | 3 seeds | 281.2 ± 0.1 | 225.6 ± 0.1 | 0.69 |
+  | G0, setup move only (tuned settings) | 3 seeds | 365.0 ± 0.5 | 297.3 ± 0.6 | 0.37 |
+  | **G1, + solution line (tuned, 20 configurations)** | 3 seeds | **254.7 ± 1.5** | **200.8 ± 2.2** | **0.77** |
+
+- **The two core comparisons of the proposal:**
+  - **Seeing the solution helps:** G0 → G1 cuts RMSE from 365 to 255.
+  - **Graphs beat graph summaries:** G1 beats B2 by 26.5 RMSE (9%) with the
+    same information and the same tuning budget. That is far more than the
+    seed spread (±1.5) or the spread of either search.
+- **Where G1 wins** (`results/analysis/`; seeds averaged):
+
+  | RMSE by band | 400–800 | 800–1200 | 1200–1600 | 1600–2000 | 2000–2400 | 2400+ |
+  |---|---|---|---|---|---|---|
+  | B1 | 821 | 511 | 178 | 265 | 615 | 920 |
+  | B2 | 374 | 300 | 232 | 231 | 397 | 574 |
+  | G0 | 642 | 442 | 218 | 263 | 564 | 837 |
+  | G1 | **327** | **249** | 219 | **222** | **352** | **538** |
+
+  - G1 is best at every solution length (1 ply: 202 vs B2's 208; 3: 250 vs
+    278; 5: 268 vs 296; 7: 279 vs 307).
+  - It is best on every theme with at least 200 puzzles except zugzwang
+    (+3).
+  - The largest gains are on intermezzos (−57), pins (−43), back-rank mates
+    (−42), mates in 3 (−36) and kingside attacks (−36). One-move mates gain
+    least (−7).
+  - Every model still pulls predictions towards the mean (over-rating easy
+    puzzles, under-rating hard ones), G1 the least.
+- **Runs:** each takes 12–20 minutes on an RTX 5070 Ti laptop GPU. The seeds
+  vary by ±1.5 RMSE. Repeating seed 0 gave 255.9 here against 254.8 in the
+  search, so GPU non-determinism alone moves a run by about a point.
+- **Next:** H1 (G1 without rule edges) is running with the same settings,
+  then B3's first runs.
 
 ### 2026-11-02: GNN search finished (20 configurations on G1)
 
