@@ -549,6 +549,74 @@ def tune_gnn(args: argparse.Namespace) -> None:
     print(f"best: trial {best_trial} -> {GNN_BEST_PATH}")
 
 
+# First-run B3 settings (provisional, not tuned yet). The loop budget matches
+# the GNN search (at most 30 epochs, patience 5); fine-tuning uses Maia-2's own
+# training learning rate, the from-scratch control a higher one.
+B3_SETTINGS = {
+    "lr": {"b3": 1e-4, "b3-scratch": 3e-4},
+    "weight_decay": 1e-5,
+    "dropout": 0.1,
+    "batch_size": 128,
+    "max_epochs": 30,
+    "patience": 5,
+    "schedule": "none",
+}
+
+
+def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
+    """Baseline B3: Maia-2 + bidirectional GRU, fine-tuned (``b3``) or from scratch (``b3-scratch``).
+
+    Trains with the shared loop (``tactigraph.train.train_model``), the
+    model's auxiliary Maia-2 cross-entropy added to the loss, early stopping
+    on the validation subsample. Saves the best weights and the settings to
+    ``checkpoints/<run name>/`` and the per-epoch history to
+    ``results/logs/<run name>.csv``.
+
+    Args:
+        args: Options from ``parse_args`` (``model``, ``seed``, ``workers``).
+        run_name: Name of the run, e.g. ``b3_seed0``.
+
+    Returns:
+        The predictions for the validation subsample (columns ``puzzle_id``,
+        ``y_pred``).
+    """
+    from tactigraph.maia import MaiaGRU, MaiaPuzzles, maia_loader
+    from tactigraph.model import count_parameters
+    from tactigraph.train import device, predict, set_seed, train_model
+
+    settings = {**B3_SETTINGS, "lr": B3_SETTINGS["lr"][args.model]}
+    print(f"{run_name}: settings {settings}", flush=True)
+    train, val = load_samples(args.workers)
+    ratings = train["Rating"].to_numpy(dtype=float)
+    train_loader = maia_loader(MaiaPuzzles(train), settings["batch_size"], shuffle=True, workers=LOADER_WORKERS)
+    val_loader = maia_loader(MaiaPuzzles(val), 2 * settings["batch_size"], workers=LOADER_WORKERS)
+    set_seed(args.seed)
+    model = MaiaGRU(
+        pretrained=args.model == "b3",
+        target_mean=ratings.mean(),
+        target_sd=ratings.std(),
+        dropout=settings["dropout"],
+    )
+    print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
+    checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
+    history = train_model(
+        model,
+        train_loader,
+        val_loader,
+        target_sd=ratings.std(),
+        lr=settings["lr"],
+        weight_decay=settings["weight_decay"],
+        max_epochs=settings["max_epochs"],
+        patience=settings["patience"],
+        schedule=settings["schedule"],
+        checkpoint_path=checkpoint_path,
+    )
+    (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    history.to_csv(LOGS_DIR / f"{run_name}.csv", index=False)
+    return predict(model, val_loader)
+
+
 def evaluate_all(workers: int) -> pd.DataFrame:
     """Score every prediction file in ``results/preds/`` on the validation subsample.
 
@@ -658,6 +726,8 @@ def main(argv=None) -> None:
             tune_gnn(args)
             return
         preds = run_gnn(args, run_name)
+    elif args.model in ("b3", "b3-scratch"):
+        preds = run_b3(args, run_name)
     else:
         raise SystemExit(f"Not implemented yet: --model {args.model}")
     write_predictions(preds["puzzle_id"], preds["y_pred"], preds_path)

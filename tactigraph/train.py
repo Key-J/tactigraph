@@ -1,8 +1,10 @@
 """Training loop shared by every neural model.
 
 The loop works with ANY ``torch.nn.Module`` that maps a batch to predicted
-ratings (a float tensor [batch size]) and any loaders whose batches carry the
-true ratings in ``batch.y`` and the puzzle IDs in ``batch.puzzle_id``. The GNN
+ratings (a float tensor [batch size]), or to ``(ratings, auxiliary_loss)``
+when the model has an extra training objective (B3's Maia-2 cross-entropy
+term), and any loaders whose batches carry the true ratings in ``batch.y``
+and the puzzle IDs in ``batch.puzzle_id`` and have a ``.to(device)`` method. The GNN
 and, later, the Maia-2 baseline therefore train with the same optimizer, loss,
 early stopping and seeds, which is what makes "equally tuned" true.
 
@@ -53,6 +55,21 @@ from torch import nn
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
 
+def split_output(output) -> tuple:
+    """Separate a model's output into predicted ratings and an optional auxiliary loss.
+
+    Args:
+        output: Either the predicted ratings (tensor [B]) or a pair
+            ``(ratings, auxiliary_loss)``.
+
+    Returns:
+        ``(ratings, auxiliary_loss)``, the latter ``None`` if there is none.
+    """
+    if isinstance(output, tuple):
+        return output
+    return output, None
+
+
 def set_seed(seed: int) -> None:
     """Seed Python, NumPy and torch (CPU and GPU) for a reproducible run.
 
@@ -86,7 +103,8 @@ def predict(model: nn.Module, loader, device: str = device) -> pd.DataFrame:
     model.eval()
     ids, outputs = [], []
     for batch in loader:
-        outputs.append(model(batch.to(device)).float().cpu())
+        ratings, _ = split_output(model(batch.to(device)))
+        outputs.append(ratings.float().cpu())
         ids.extend(batch.puzzle_id)
     return pd.DataFrame({"puzzle_id": ids, "y_pred": torch.cat(outputs).numpy()})
 
@@ -98,7 +116,8 @@ def _rmse(model: nn.Module, loader, device: str) -> float:
     with torch.no_grad():
         for batch in loader:
             batch = batch.to(device)
-            squared += float(((model(batch) - batch.y) ** 2).sum())
+            ratings, _ = split_output(model(batch))
+            squared += float(((ratings - batch.y) ** 2).sum())
             count += batch.y.numel()
     return (squared / count) ** 0.5
 
@@ -120,7 +139,9 @@ def train_model(
     """Train a model with early stopping on validation RMSE; keep the best epoch.
 
     Args:
-        model: Maps a batch to predicted ratings, float tensor [batch size].
+        model: Maps a batch to predicted ratings, float tensor [batch size],
+            or to ``(ratings, auxiliary_loss)``; an auxiliary loss is added to
+            the training loss (not to the validation RMSE).
         train_loader: Shuffled training batches with targets in ``batch.y``.
         val_loader: Validation batches (the 30k subsample).
         target_sd: Training standard deviation of the ratings (s_y); the loss
@@ -139,7 +160,8 @@ def train_model(
 
     Returns:
         One row per epoch: ``epoch``, ``lr`` (the learning rate used in that
-        epoch), ``train_loss`` (standardized MSE), ``val_rmse``, ``seconds``,
+        epoch), ``train_loss`` (standardized MSE), ``aux_loss`` (mean
+        auxiliary loss, 0 for models without one), ``val_rmse``, ``seconds``,
         ``best`` (whether this epoch is the best so far). On return, ``model``
         holds the best epoch's weights.
 
@@ -158,15 +180,19 @@ def train_model(
         start = time.perf_counter()
         epoch_lr = optimizer.param_groups[0]["lr"]
         model.train()
-        total, count = 0.0, 0
+        total, auxiliary_total, count = 0.0, 0.0, 0
         for batch in train_loader:
             batch = batch.to(device)
-            loss = (((model(batch) - batch.y) / target_sd) ** 2).mean()
+            ratings, auxiliary = split_output(model(batch))
+            loss = (((ratings - batch.y) / target_sd) ** 2).mean()
+            total += loss.item() * batch.y.numel()
+            if auxiliary is not None:
+                auxiliary_total += auxiliary.item() * batch.y.numel()
+                loss = loss + auxiliary
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), clip_norm)
             optimizer.step()
-            total += loss.item() * batch.y.numel()
             count += batch.y.numel()
         if scheduler is not None:
             scheduler.step()  # once per epoch
@@ -185,6 +211,7 @@ def train_model(
                 "epoch": epoch,
                 "lr": epoch_lr,
                 "train_loss": total / count,
+                "aux_loss": auxiliary_total / count,
                 "val_rmse": val_rmse,
                 "seconds": time.perf_counter() - start,
                 "best": improved,
