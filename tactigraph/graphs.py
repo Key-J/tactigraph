@@ -127,6 +127,7 @@ import torch.nn.functional as F
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import shortest_path
 from torch_geometric.data import HeteroData, InMemoryDataset
+from torch_geometric.data.separate import separate
 from torch_geometric.utils import degree
 from tqdm.auto import tqdm
 
@@ -978,6 +979,23 @@ class PuzzleGraphs(InMemoryDataset):
     def puzzle_ids(self) -> list:
         """The puzzle IDs of the graphs, in dataset order."""
         return list(self._data.puzzle_id)
+
+    def get(self, idx: int) -> HeteroData:
+        """Return one graph, cut out of the collated tensors on every call.
+
+        PyG's default ``InMemoryDataset.get`` also keeps a copy of every graph
+        it has returned. That adds the whole dataset's size again after one
+        epoch, and with ``DataLoader`` workers every worker fills its own copy,
+        which ran a 16 GB machine out of memory. Not caching costs nothing
+        noticeable, because cutting a graph out is cheap.
+
+        Args:
+            idx: Index of the graph.
+
+        Returns:
+            The graph as a ``HeteroData``.
+        """
+        return separate(cls=self._data.__class__, batch=self._data, idx=idx, slice_dict=self.slices, decrement=False)
 
 
 def graph_cache_path(split: str, n: int, variant: str, mobility: bool = True, cache_dir=CACHE_DIR) -> Path:

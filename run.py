@@ -228,6 +228,7 @@ GNN_SEARCH_SPACE = {
 }
 GNN_SEARCH_MAX_EPOCHS = 30  # per trial, with early stopping (patience 5)
 GNN_BEST_PATH = RESULTS_DIR / "tuning" / "gnn_best.json"
+LOADER_WORKERS = 4  # processes assembling GNN batches (about 24 s of work per epoch)
 LOGS_DIR = RESULTS_DIR / "logs"
 CHECKPOINT_DIR = Path(__file__).parent / "checkpoints"
 
@@ -403,12 +404,12 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
         feature_stats=feature_statistics(train_graphs),
     )
     print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
-    # Batches are assembled in this process (no loader workers). Workers are
-    # forked from a process holding several GB, and each one gradually copies
-    # that memory as it allocates: with 8 workers a 16 GB machine ran out of
-    # memory within two epochs. Loading costs about 40 s per epoch either way.
-    train_loader = DataLoader(train_graphs, batch_size=settings["batch_size"], shuffle=True)
-    val_loader = DataLoader(val_graphs, batch_size=2 * settings["batch_size"])
+    # Four loader workers assemble batches while the GPU trains. This is safe
+    # for memory only because PuzzleGraphs.get does not cache graphs (PyG's
+    # default does, and every worker then filled its own copy of the dataset).
+    loader_options = dict(num_workers=LOADER_WORKERS, persistent_workers=True)
+    train_loader = DataLoader(train_graphs, batch_size=settings["batch_size"], shuffle=True, **loader_options)
+    val_loader = DataLoader(val_graphs, batch_size=2 * settings["batch_size"], **loader_options)
     history = train_model(
         model,
         train_loader,
