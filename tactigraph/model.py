@@ -1,28 +1,280 @@
-"""GNN layers and pooling.
+"""The relational graph transformer (TactiGraph GNN) and its pooling.
 
-Planned contents:
+The model reads one batch of puzzle graphs (``tactigraph.graphs`` schema) and
+predicts one rating per puzzle:
 
-* Relational transformer: 3-4 layers, each a ``HeteroConv`` that sums one
-  ``TransformerConv(..., edge_dim=..., root_weight=False)`` per relation in
-  ``tactigraph.graphs.EDGE_TYPES``, followed by a shared root transform W0, a
-  ReLU, a residual connection and a LayerNorm::
+1. **Input.** Node and edge features are standardized with fixed
+   training-set statistics (``feature_statistics``), then each node's
+   features are projected to the hidden width.
+2. **Message passing.** ``num_layers`` relational transformer layers
+   (``RelationalTransformerLayer``), each implementing eq. (1) of the
+   proposal::
 
-      h <- LayerNorm(h + ReLU(W0 h + sum_r sum_u alpha^r_vu (V_r h_u + E_r e_uv)))
+       h <- LayerNorm(h + ReLU(W0 h + sum_r sum_u alpha^r_vu (V_r h_u + E_r e_uv)))
 
-  Edge features enter both the attention scores and the messages; reverse
-  relations have their own weights.
-* Gated-sum pooling, ``sum_v sigmoid(W_i h_v) * tanh(W_j h_v)``: first pieces
-  into position vectors (along ``tactigraph.graphs.MEMBERSHIP_EDGE``), then
-  main-line and branch positions into two graph vectors with separate weights
-  (the branch vector is zero when a graph has no branch positions).
-* Prediction head: ``y_hat = mu + s_y * MLP([main || branch])``, where mu and
-  s_y are the training mean and s.d. of the ratings.
+   with one ``TransformerConv`` per relation in ``EDGE_TYPES`` (attention is
+   a softmax over each relation's neighbors separately; the edge features
+   enter both the attention scores and the messages) and a root weight W0
+   shared across relations.
+3. **Pooling.** A gated sum (``GatedSumPool``) pools the piece copies of each
+   position into a position vector, then the main-line positions and the
+   branch positions into two graph vectors with separate weights (the branch
+   vector is zero when a graph has no branches, as in G0 and G1).
+4. **Head.** ``y_hat = mu + s_y * MLP([main || branch])``, where mu and s_y
+   are the training mean and standard deviation of the ratings, so the MLP
+   works on standardized ratings.
 
-Build against ``tactigraph.graphs.make_dummy_graph()`` until the real graph
-builder lands, and read feature sizes from ``NODE_DIM`` / ``EDGE_DIMS``. All
-GNN variants share one hidden width; report parameter counts.
+Typical use::
 
-Parameter-count caveat: ``TransformerConv`` allocates its ``lin_skip`` weights
-even with ``root_weight=False`` and then never uses them, so leave every
-``lin_skip`` parameter out of the reported counts.
+    from torch_geometric.loader import DataLoader
+    from tactigraph.model import TactiGraphGNN, count_parameters, feature_statistics
+
+    model = TactiGraphGNN(
+        hidden=128, num_layers=4, heads=4,
+        target_mean=1548.0, target_sd=395.0,
+        feature_stats=feature_statistics(train_graphs),
+    )
+    batch = next(iter(DataLoader(train_graphs, batch_size=128)))
+    ratings = model(batch)            # tensor [128] of predicted ratings
+    print(count_parameters(model))
+
+``tactigraph.train.train_model`` trains it; ``run.py --model gnn`` does
+everything end to end.
+
+Parameter counts: PyG's ``TransformerConv`` allocates ``lin_skip`` weights
+even with ``root_weight=False`` and never uses them (they get no gradient), so
+``count_parameters`` leaves them out.
 """
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+from torch_geometric.nn import HeteroConv, TransformerConv
+from torch_geometric.utils import scatter
+
+from tactigraph.graphs import EDGE_DIMS, EDGE_TYPES, MEMBERSHIP_EDGE, NODE_DIM, PIECE, POSITION
+
+
+def _buffer_name(edge_type: tuple) -> str:
+    """Name of the buffers that hold one relation's edge-feature statistics."""
+    return f"edge_{edge_type[1]}"
+
+
+def feature_statistics(graphs) -> dict:
+    """Mean and standard deviation of every node and edge feature column.
+
+    Computed once on the training graphs and stored in the model, so that the
+    same fixed standardization applies to training, validation and test
+    graphs. Columns that never vary (e.g. the branch flag in G0/G1) get a
+    standard deviation of 1, so they are only centered.
+
+    Args:
+        graphs: A ``tactigraph.graphs.PuzzleGraphs`` dataset (collated).
+
+    Returns:
+        Dict with ``"node"`` -> ``(mean [NODE_DIM], std [NODE_DIM])`` and one
+        ``edge_type`` -> ``(mean [d], std [d])`` per relation in
+        ``EDGE_TYPES``.
+    """
+
+    def mean_std(values: torch.Tensor) -> tuple:
+        if values.size(0) == 0:
+            return torch.zeros(values.size(1)), torch.ones(values.size(1))
+        std = values.std(dim=0)
+        return values.mean(dim=0), torch.where(std > 1e-6, std, torch.ones_like(std))
+
+    data = graphs._data  # every graph's tensors, stacked
+    stats = {"node": mean_std(data[PIECE].x)}
+    for edge_type in EDGE_TYPES:
+        stats[edge_type] = mean_std(data[edge_type].edge_attr)
+    return stats
+
+
+class RelationalTransformerLayer(nn.Module):
+    """One message-passing layer: per-relation attention, a shared root weight, residual and LayerNorm.
+
+    Implements ``h <- LayerNorm(h + ReLU(W0 h + sum over relations of
+    TransformerConv_r(h)))``. Each relation's ``TransformerConv`` has
+    ``heads`` attention heads of width ``hidden // heads`` (concatenated back
+    to ``hidden``) and ``root_weight=False``: the self-connection is the one
+    W0 shared by all relations, instead of one per relation. Dropout is
+    applied to the update before the residual sum. Optionally a position-wise
+    feed-forward block follows, as in a standard transformer layer (off by
+    default, to match the proposal's equation).
+
+    Args:
+        hidden: Hidden width (must be divisible by ``heads``).
+        heads: Attention heads per relation.
+        dropout: Dropout rate on the update (and inside the feed-forward block).
+        feed_forward: Add the feed-forward block.
+    """
+
+    def __init__(self, hidden: int, heads: int, dropout: float, feed_forward: bool = False):
+        super().__init__()
+        if hidden % heads:
+            raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
+        self.conv = HeteroConv(
+            {
+                edge_type: TransformerConv(
+                    hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], root_weight=False
+                )
+                for edge_type in EDGE_TYPES
+            },
+            aggr="sum",  # sum over relations, as in eq. (1)
+        )
+        self.root = nn.Linear(hidden, hidden)  # W0, shared across relations
+        self.norm = nn.LayerNorm(hidden)
+        self.dropout = nn.Dropout(dropout)
+        self.feed_forward = None
+        if feed_forward:
+            self.feed_forward = nn.Sequential(
+                nn.Linear(hidden, 2 * hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(2 * hidden, hidden)
+            )
+            self.feed_forward_norm = nn.LayerNorm(hidden)
+
+    def forward(self, h: torch.Tensor, edge_index_dict: dict, edge_attr_dict: dict) -> torch.Tensor:
+        """Update the piece embeddings once.
+
+        Args:
+            h: Piece embeddings, float tensor [num_pieces, hidden].
+            edge_index_dict: ``edge_type -> edge_index`` for the relations in
+                ``EDGE_TYPES``.
+            edge_attr_dict: ``edge_type -> edge_attr`` (standardized).
+
+        Returns:
+            The new embeddings, same shape as ``h``.
+        """
+        messages = self.conv({PIECE: h}, edge_index_dict, edge_attr_dict=edge_attr_dict)[PIECE]
+        h = self.norm(h + self.dropout(F.relu(self.root(h) + messages)))
+        if self.feed_forward is not None:
+            h = self.feed_forward_norm(h + self.dropout(self.feed_forward(h)))
+        return h
+
+
+class GatedSumPool(nn.Module):
+    """Gated sum pooling: ``sum_v sigmoid(W_i h_v) * tanh(W_j h_v)`` over each group.
+
+    The gate decides how much each element contributes; because it is a sum,
+    the pooled vector also reflects how many elements a group has (a mean
+    would hide that).
+
+    Args:
+        hidden: Width of the inputs and of the pooled vector.
+    """
+
+    def __init__(self, hidden: int):
+        super().__init__()
+        self.gate = nn.Linear(hidden, hidden)  # W_i
+        self.value = nn.Linear(hidden, hidden)  # W_j
+
+    def forward(self, h: torch.Tensor, group: torch.Tensor, num_groups: int) -> torch.Tensor:
+        """Pool the rows of ``h`` by group.
+
+        Args:
+            h: Float tensor [n, hidden].
+            group: Long tensor [n], the group of each row.
+            num_groups: Number of groups (empty groups get a zero vector).
+
+        Returns:
+            Float tensor [num_groups, hidden].
+        """
+        gated = torch.sigmoid(self.gate(h)) * torch.tanh(self.value(h))
+        return scatter(gated, group, dim=0, dim_size=num_groups, reduce="sum")
+
+
+class TactiGraphGNN(nn.Module):
+    """Relational graph transformer that predicts a puzzle's rating from its graph.
+
+    Args:
+        hidden: Hidden width, shared by every GNN variant we compare.
+        num_layers: Number of ``RelationalTransformerLayer`` s.
+        heads: Attention heads per relation.
+        dropout: Dropout rate in the layers and the head.
+        feed_forward: Add a feed-forward block to every layer.
+        target_mean: Training mean of the ratings (mu).
+        target_sd: Training standard deviation of the ratings (s_y).
+        feature_stats: Output of ``feature_statistics`` on the training
+            graphs; ``None`` leaves the features unscaled (for tests).
+    """
+
+    def __init__(
+        self,
+        hidden: int = 128,
+        num_layers: int = 4,
+        heads: int = 4,
+        dropout: float = 0.1,
+        feed_forward: bool = False,
+        target_mean: float = 0.0,
+        target_sd: float = 1.0,
+        feature_stats: dict | None = None,
+    ):
+        super().__init__()
+        # Fixed (not learned) input standardization and target scale, stored
+        # as buffers so they are saved with the checkpoint.
+        if feature_stats is None:
+            feature_stats = {"node": (torch.zeros(NODE_DIM), torch.ones(NODE_DIM))}
+            feature_stats.update({et: (torch.zeros(EDGE_DIMS[et]), torch.ones(EDGE_DIMS[et])) for et in EDGE_TYPES})
+        self.register_buffer("node_mean", feature_stats["node"][0].float())
+        self.register_buffer("node_std", feature_stats["node"][1].float())
+        for edge_type in EDGE_TYPES:
+            mean, std = feature_stats[edge_type]
+            self.register_buffer(f"{_buffer_name(edge_type)}_mean", mean.float())
+            self.register_buffer(f"{_buffer_name(edge_type)}_std", std.float())
+        self.register_buffer("target_mean", torch.tensor(float(target_mean)))
+        self.register_buffer("target_sd", torch.tensor(float(target_sd)))
+
+        self.encoder = nn.Linear(NODE_DIM, hidden)
+        self.layers = nn.ModuleList(
+            RelationalTransformerLayer(hidden, heads, dropout, feed_forward) for _ in range(num_layers)
+        )
+        self.piece_pool = GatedSumPool(hidden)  # pieces -> position vectors
+        self.main_pool = GatedSumPool(hidden)  # main-line positions -> graph vector
+        self.branch_pool = GatedSumPool(hidden)  # branch positions -> graph vector
+        self.head = nn.Sequential(nn.Linear(2 * hidden, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+
+    def forward(self, batch) -> torch.Tensor:
+        """Predict the ratings of a batch of graphs.
+
+        Args:
+            batch: A batch from PyG's ``DataLoader`` over puzzle graphs (one
+                ``HeteroData`` per puzzle, collated).
+
+        Returns:
+            Float tensor [num_graphs] of predicted ratings.
+        """
+        x = (batch[PIECE].x - self.node_mean) / self.node_std
+        edge_index_dict = {edge_type: batch[edge_type].edge_index for edge_type in EDGE_TYPES}
+        edge_attr_dict = {
+            edge_type: (batch[edge_type].edge_attr - getattr(self, f"{_buffer_name(edge_type)}_mean"))
+            / getattr(self, f"{_buffer_name(edge_type)}_std")
+            for edge_type in EDGE_TYPES
+        }
+        h = self.encoder(x)
+        for layer in self.layers:
+            h = layer(h, edge_index_dict, edge_attr_dict)
+
+        # Pieces -> positions, along the membership edges.
+        piece, position = batch[MEMBERSHIP_EDGE].edge_index
+        num_positions = batch[POSITION].num_nodes
+        positions = self.piece_pool(h[piece], position, num_positions)
+
+        # Positions -> one main-line and one branch vector per graph.
+        graph = batch[POSITION].batch
+        is_branch = batch[POSITION].is_branch
+        num_graphs = batch.num_graphs
+        main = self.main_pool(positions[~is_branch], graph[~is_branch], num_graphs)
+        branch = self.branch_pool(positions[is_branch], graph[is_branch], num_graphs)  # zero without branches
+        standardized = self.head(torch.cat([main, branch], dim=1)).squeeze(1)
+        return self.target_mean + self.target_sd * standardized
+
+
+def count_parameters(model: nn.Module) -> int:
+    """Number of trainable parameters, leaving out the unused ``lin_skip`` weights.
+
+    Args:
+        model: Any module.
+
+    Returns:
+        The parameter count to report.
+    """
+    return sum(p.numel() for name, p in model.named_parameters() if p.requires_grad and "lin_skip" not in name)
