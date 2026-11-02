@@ -11,7 +11,7 @@ Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
 
 - [x] Repo, pinned environment and module skeleton
 - [x] Data: pinned download, rating-deviation filter, new-puzzle test set, game-ID splits
-  (splits are provisional until the filters are final)
+  (splits frozen on 2026-11-01)
 - [ ] Graphs: `puzzle_to_graph` for G0 and G1
 - [ ] 5k-puzzle pilot (graph sizes and speed)
 - [ ] Baselines B1 (training mean) and B2 (LightGBM)
@@ -24,6 +24,46 @@ the 2026-10-28 entry). Stretch: further graph ablations, then a GlickFormer
 baseline.
 
 ## Log
+
+### 2026-11-01: filters settled, splits frozen (mirrored duplicate check)
+
+- **Decisions.** The team settled the open data questions:
+  - Keep rating deviation ≤ 80; no play-count filter. Every kept puzzle
+    already has at least 29 attempts.
+  - "The September 2025 snapshot" is the 4 September 2025 upload
+    (`c9eca7483e39`), as the code already assumed.
+  - Every model trains on the same 100k training sample and is tuned and
+    early-stopped on the same **30k validation subsample**
+    (`tactigraph.data.TRAIN_SAMPLE`, `VAL_SAMPLE`). With about 395 points of
+    rating spread, RMSE on 30k puzzles is precise to about ±1.6, below the
+    seed-to-seed noise. The test sets are scored once, at the end.
+  - The graphs will show every puzzle from the solver's side: when Black
+    solves, the board is mirrored (colors swapped, ranks flipped). See the
+    next point for what that means for the splits.
+- **What changed in the code.** The duplicate check now compares puzzles from
+  the solver's side too, so a puzzle and its color-mirrored twin, which get
+  identical graphs, always land in the same split. Before, 5,511 kept puzzles
+  had a mirrored twin in another split (about 0.25% of each test set).
+  - The split table's file name now carries a version
+    (`..._tactigraph-v1_v2.parquet`). Your old table is simply ignored, and
+    the first `uv run python run.py --data` builds the new one (about 3
+    minutes); you can delete the old file.
+  - The hash salt is unchanged, so only the merged groups moved: 6,921
+    puzzles changed split, 3,699 of them kept by the filter. Most moved to
+    `excluded`, because mirrored copies of new puzzles now count as
+    duplicates. The 100k training sample keeps 99,891 of its old puzzles.
+  - Checked: no game ID, no duplicate key (solver's side) and no old
+    real-orientation key appears in two splits; the sampling order is
+    unchanged.
+- **Split sizes now** (filter: rating deviation ≤ 80):
+
+  | split | all puzzles | kept by the filter | mean rating (s.d.) of kept |
+  |---|---|---|---|
+  | `train` | 4,234,976 | 2,403,229 | 1548 (395) |
+  | `val` | 530,140 | 300,955 | 1548 (395) |
+  | `test_indist` (in-distribution test) | 529,163 | 300,811 | 1547 (395) |
+  | `test_new` (primary test) | 791,075 | 509,595 | 1450 (437) |
+  | `excluded` | 15,606 | 8,265 | |
 
 ### 2026-10-28: no final Colab; the repo is the code deliverable
 

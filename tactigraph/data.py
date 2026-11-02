@@ -7,9 +7,9 @@ The puzzles are the Lichess puzzle database (CC0) on Hugging Face
 
 Typical use::
 
-    puzzles = load_puzzles()                           # every puzzle + its split
-    train = select_puzzles(puzzles, "train", n=100_000)
-    val = select_puzzles(puzzles, "val")
+    puzzles = load_puzzles()                                # every puzzle + its split
+    train = select_puzzles(puzzles, "train", n=TRAIN_SAMPLE)  # the 100k training sample
+    val = select_puzzles(puzzles, "val", n=VAL_SAMPLE)        # the 30k tuning subsample
 
 How the splits are made
 -----------------------
@@ -46,6 +46,18 @@ Two design choices make the splits safe to revise:
   another puzzle (mostly endgames and opening positions). ``find_leak_groups``
   joins puzzles that share a game or that position-and-solution pair, and a
   whole group goes to one split.
+
+  The comparison is made from the solver's side (``duplicate_key``): a
+  Black-to-solve puzzle is compared after mirroring the board, exactly as the
+  graphs show it (``tactigraph.graphs`` always puts the solver's pieces at
+  the bottom). Without this, a puzzle and its color-mirrored twin would get
+  identical graphs but could land in different splits; before the change,
+  5,511 kept puzzles (about 0.25% of each test set) were in that situation.
+
+The splits are frozen as of 2026-11-01, when the team settled the filters
+(rating deviation at most 80, no play-count filter). ``SPLIT_VERSION`` names
+this version of the procedure; it is part of the cached table's file name, so
+a table built by an older version of the code is never reused by mistake.
 
 ``NbPlays``, ``Popularity`` and the rating deviation are never model inputs;
 themes are used for error analysis only.
@@ -89,6 +101,16 @@ SPLIT_NAMES = (*SPLIT_FRACTIONS, PRIMARY_TEST, EXCLUDED)
 # Salt of every hash. Changing it reshuffles all splits and samples, and gives
 # the cached split table a new file name.
 SPLIT_SEED = "tactigraph-v1"
+# Version of the split procedure, also part of the cached table's file name.
+# Version 2 (2026-11-01) compares duplicates from the solver's side; the hash
+# salt is unchanged, so only puzzles in newly merged groups changed split.
+SPLIT_VERSION = 2
+
+# Sample sizes every model uses (decided 2026-11-01): the training sample, and
+# the validation subsample used for all tuning and early stopping. Both are
+# nested samples (see ``select_puzzles``), so they are the same on every machine.
+TRAIN_SAMPLE = 100_000
+VAL_SAMPLE = 30_000
 
 
 def download_snapshot(revision: str, data_dir=DATA_DIR) -> Path:
@@ -153,13 +175,36 @@ def hash_to_unit(keys, salt: str) -> np.ndarray:
     return np.array(numbers, dtype=np.float64) / 2**53
 
 
+def mirror_uci(move: str) -> str:
+    """Mirror a move given in UCI notation top to bottom (e2e4 -> e7e5).
+
+    Used together with ``chess.Board.mirror()``, which flips the board
+    vertically and swaps the colors: the mirrored move is the same move in the
+    mirrored position. A promotion keeps its piece (e7e8q -> e2e1q).
+
+    Args:
+        move: A move such as ``"g1f3"`` or ``"e7e8q"``.
+
+    Returns:
+        The mirrored move in UCI notation.
+    """
+    parsed = chess.Move.from_uci(move)
+    mirrored = chess.Move(
+        chess.square_mirror(parsed.from_square), chess.square_mirror(parsed.to_square), parsed.promotion
+    )
+    return mirrored.uci()
+
+
 def duplicate_key(fen_and_moves) -> str:
     """Describe a puzzle as its solver sees it, to spot duplicates.
 
     Two puzzles are the same to a solver when they share the position after
     the opponent's setup move and the solution, even if they come from
     different games, reached that position by different setup moves, or differ
-    in move counters.
+    in move counters. The comparison is made from the solver's side: when
+    Black solves, the board and the solution are mirrored first (colors
+    swapped, ranks flipped), so a puzzle and its color-mirrored twin get the
+    same key, just as they get the same graph.
 
     Args:
         fen_and_moves: Pair ``(FEN, Moves)`` from the puzzle table. The first
@@ -167,13 +212,17 @@ def duplicate_key(fen_and_moves) -> str:
 
     Returns:
         The position after the setup move (piece placement, side to move,
-        castling rights, en-passant square) followed by the solution moves.
+        castling rights, en-passant square), seen with the solver as White,
+        followed by the solution moves in the same orientation.
     """
     fen, moves = fen_and_moves
-    setup_move, _, solution = moves.partition(" ")
+    setup_move, *solution = moves.split()
     board = chess.Board(fen)
     board.push_uci(setup_move)  # raises if the setup move is illegal
-    return f"{board.epd()}|{solution}"
+    if board.turn == chess.BLACK:  # Black solves: look at it from Black's side
+        board = board.mirror()
+        solution = [mirror_uci(move) for move in solution]
+    return f"{board.epd()}|{' '.join(solution)}"
 
 
 def duplicate_keys(fens, moves, processes: int = 1) -> list:
@@ -304,7 +353,7 @@ def build_split_table(puzzles: pd.DataFrame, old: pd.DataFrame, processes: int =
 
     # Check the result against the raw keys, independently of the grouping.
     check_no_overlap(split, games, "game ID")
-    check_no_overlap(split, keys, "position-and-solution")
+    check_no_overlap(split, keys, "position-and-solution (solver view)")
 
     return pd.DataFrame(
         {
@@ -322,8 +371,9 @@ def build_split_table(puzzles: pd.DataFrame, old: pd.DataFrame, processes: int =
 def get_split_path(data_dir=DATA_DIR) -> Path:
     """Return where the split table is cached.
 
-    The name contains both dataset commits and the split seed, so changing any
-    of them builds a new table instead of reusing a stale one.
+    The name contains both dataset commits, the split seed and the split
+    version, so changing any of them builds a new table instead of reusing a
+    stale one.
 
     Args:
         data_dir: Root data folder.
@@ -331,7 +381,8 @@ def get_split_path(data_dir=DATA_DIR) -> Path:
     Returns:
         Path of the parquet file.
     """
-    return Path(data_dir) / "splits" / f"{LABEL_REVISION[:12]}_{OLD_REVISION[:12]}_{SPLIT_SEED}.parquet"
+    name = f"{LABEL_REVISION[:12]}_{OLD_REVISION[:12]}_{SPLIT_SEED}_v{SPLIT_VERSION}.parquet"
+    return Path(data_dir) / "splits" / name
 
 
 def load_puzzles(data_dir=DATA_DIR, processes: int = 1) -> pd.DataFrame:

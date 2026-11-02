@@ -98,12 +98,12 @@ writes `results/data_split_sizes.csv` and `results/data_rating_histograms.png`.
 In code:
 
 ```python
-from tactigraph.data import load_puzzles, select_puzzles
+from tactigraph.data import TRAIN_SAMPLE, VAL_SAMPLE, load_puzzles, select_puzzles
 
-puzzles = load_puzzles()                             # all 6.1M puzzles, with a `split` column
-train = select_puzzles(puzzles, "train", n=100_000)  # filtered and shuffled
-pilot = select_puzzles(puzzles, "train", n=5_000)    # the first 5k of the same sample
-val = select_puzzles(puzzles, "val")
+puzzles = load_puzzles()                                  # all 6.1M puzzles, with a `split` column
+train = select_puzzles(puzzles, "train", n=TRAIN_SAMPLE)  # the 100k training sample, filtered and shuffled
+pilot = select_puzzles(puzzles, "train", n=5_000)         # the first 5k of the same sample
+val = select_puzzles(puzzles, "val", n=VAL_SAMPLE)        # the 30k subsample used for tuning
 ```
 
 The splits are `test_new` (the primary test set: puzzles added since September
@@ -111,10 +111,13 @@ The splits are `test_new` (the primary test set: puzzles added since September
 Everyone gets the same splits, because they come from a hash and not from a
 random seed. Filters such as the rating-deviation limit are applied afterwards
 by `select_puzzles`, so changing a filter can remove puzzles but never moves
-one between splits. The top of `tactigraph/data.py` explains the details.
+one between splits. Copies of the same puzzle, including color-mirrored ones,
+always share a split. The top of `tactigraph/data.py` explains the details.
 
-**The splits are provisional** until the team has fixed the filters; see
-[PROGRESS.md](PROGRESS.md).
+**The splits are frozen** as of 2026-11-01: rating deviation at most 80, no
+play-count filter. Every model trains on the same 100k training sample
+(`TRAIN_SAMPLE`) and is tuned and early-stopped on the same 30k validation
+subsample (`VAL_SAMPLE`); the test sets are evaluated once, at the end.
 
 ### Models
 
