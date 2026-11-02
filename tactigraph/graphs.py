@@ -23,13 +23,17 @@ s_2, ...), up to ``MAX_ALTERNATIVES`` alternatives are chosen, and each gets
 a branch position (the decision plus the alternative, one time step later)
 followed by up to ``MAX_REPLIES`` positions after the opponent's replies:
 
-* **Forcing** (``branch_policy="forcing"``, the default): checks first, then
-  captures; within each group the higher captured value first, then UCI
-  order. Quiet moves are never chosen, so a decision can get fewer (or no)
-  alternatives.
+* **Forcing** (``branch_policy="forcing"``, the default): at most
+  ``MAX_ALTERNATIVES`` in total, checks first (a check that also captures
+  counts once, as a check), then captures; within each group the higher
+  captured value first (the captured piece's value; en passant = 1), then
+  UCI order, i.e. the alphabetical order of the moves' UCI strings in solver
+  view. Quiet moves (promotions included, unless they check or capture) are
+  never chosen, so a decision can get fewer (or no) alternatives; about 20%
+  of decisions get none under either policy.
 * **Random** (``"random"``): as many alternatives per decision as Forcing
-  picks there, drawn at random but reproducibly (seeded by puzzle ID and
-  decision).
+  picks there (so Random branches only where Forcing does), drawn at random
+  but reproducibly (seeded by a hash of puzzle ID and decision).
 * Both exclude the solution and every move that mates (a mate would be
   accepted as correct). Replies: checks, then captures, then the other
   moves, each group in the same order as above.
@@ -87,9 +91,11 @@ Message-passing relations (all ``piece -> piece``), listed in ``EDGE_TYPES``
     ``move``     the moving piece's copy before a move -> its copy after; one
                  edge per move (for castling, the king's). ``edge_attr`` laid
                  out as ``EDGE_FEATURES["move"]``: move type one-hot
-                 (``solution`` = the solver's move, ``opponent`` = the setup
-                 move or a reply; ``alternative`` and ``reply`` are for G2
-                 branches), capture, captured value, check, mate, and the
+                 (``solution`` = the solver's move on the main line,
+                 ``opponent`` = the setup move or the opponent's move on the
+                 main line; in G2 branches, ``alternative`` = a wrong solver
+                 move and ``reply`` = the opponent's answer to it), capture,
+                 captured value, check, mate, and the
                  material balance (solver minus opponent) after the move.
 
     Plus one ``rev_<name>`` relation for each, which gets its own weights in
@@ -401,8 +407,10 @@ def piece_mobility(board: chess.Board, square: int) -> tuple:
 
     A move is *safe* if, after it, the destination square is not attacked by
     the other side. A move is *checking* if it creates a check: after it, the
-    enemy king is attacked by a piece that did not attack it before (the moved
-    piece itself, or a piece whose line the move opened).
+    enemy king is attacked from a square it was not attacked from before.
+    That is the moved piece on its new square (even if it already gave check
+    from its old one, in the hypothetical position below) or a piece whose
+    line the move opened.
 
     Pieces of the side not to move are counted as if it were their turn (on a
     copy of the board with the turn flipped and no en-passant square). In that
@@ -555,11 +563,12 @@ def _candidate_alternatives(board: chess.Board, solution: chess.Move) -> list:
 
 
 def forcing_alternatives(board: chess.Board, solution: chess.Move) -> list:
-    """The Forcing policy: up to ``MAX_ALTERNATIVES`` checks, then captures by captured value.
+    """The Forcing policy: at most ``MAX_ALTERNATIVES`` moves in total, checks first, then captures.
 
-    Checks come first, then captures that do not give check; within each
-    group, higher captured value first, then UCI order. Quiet moves are never
-    chosen, so a decision may get fewer alternatives (or none).
+    Checks come first (including checks that capture), then captures that do
+    not give check; within each group, higher captured value first, then the
+    alphabetical order of the UCI strings. Quiet moves are never chosen, so a
+    decision may get fewer alternatives (or none).
 
     Args:
         board: A solver decision position.
@@ -948,16 +957,36 @@ def describe_graph(data: HeteroData) -> str:
 
             s0  Qe6 -defends-> Nh6  (+3, +0)
             s0 -> s1  Qe6 -move-> Qg8  solution, check, balance +7
+            s0 -> b1@t1  Nh6 -move-> Nf7  alternative, check, ...
+
+        Main-line positions are labelled by time step (``s0``); branch
+        positions of G2 as ``b<k>@t<t>`` (the k-th branch position, at time
+        step t).
     """
     nodes = decode_nodes(data)
+    # Label positions by time step: s<t> on the main line, b<k>@t<t> for the
+    # k-th branch position (G2), so branches are not mistaken for the main line.
+    x = data[PIECE].x
+    step_of, branch_of = {}, {}
+    for i, node in enumerate(nodes):
+        step_of[node[0]] = int(x[i, NODE_SLICES["time_step"]])
+        branch_of[node[0]] = bool(x[i, NODE_SLICES["is_branch"]])
+    label, branches = {}, 0
+    for position in sorted(step_of):
+        if branch_of[position]:
+            branches += 1
+            label[position] = f"b{branches}@t{step_of[position]}"
+        else:
+            label[position] = f"s{step_of[position]}"
     lines = [f"puzzle {data.puzzle_id}, rating {float(data.y):.0f}, {len(nodes)} piece nodes"]
     for rel in RELATIONS:
         edge_index = data[PIECE, rel, PIECE].edge_index
         edge_attr = data[PIECE, rel, PIECE].edge_attr
         lines.append(f"--- {rel} ({edge_index.size(1)} edges)")
         for (source, target), attr in zip(edge_index.t().tolist(), edge_attr.tolist()):
-            s_pos, t_pos = nodes[source][0] - 1, nodes[target][0] - 1  # time steps
-            where = f"s{s_pos}" if s_pos == t_pos else f"s{s_pos} -> s{t_pos}"
+            where = label[nodes[source][0]]
+            if nodes[target][0] != nodes[source][0]:
+                where += f" -> {label[nodes[target][0]]}"
             if rel == "move":
                 kind = MOVE_TYPES[max(range(len(MOVE_TYPES)), key=lambda i: attr[i])]
                 flags = [name for name, i in (("capture", 4), ("check", 6), ("mate", 7)) if attr[i]]

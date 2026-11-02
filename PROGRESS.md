@@ -65,9 +65,26 @@ baseline.
     counts and is reproducible.
   - `check_graph` now covers branches (positions, moves, identity links,
     time steps) and passes for both policies, with mirror invariance, on the
-    5k pilot puzzles.
-  - An independent reviewer re-implemented the branch rules from the
-    specification (results below).
+    5k pilot puzzles (0 failures; Forcing adds 70,148 branch positions,
+    about 14 per puzzle).
+  - **An independent reviewer** re-implemented the branch rules and the
+    branch encoding from the specification alone and found no bug.
+    - Forcing matched exactly at all 32,061 decisions of 16,358 puzzles
+      (62,696 alternatives, 118,982 replies, including checks that capture,
+      underpromotions, en passant, stalemates and mating moves).
+    - The Random checks all passed: same counts, legal, reproducible across
+      processes, uniform.
+    - All 3,910 G2 graphs compared were identical, with branch features,
+      edges and identity links included.
+    - G0/G1 graphs are unchanged from before G2.
+    - Its wording notes are applied, and `describe_graph` now labels branch
+      positions `b<k>@t<t>`.
+- **Open for the team** (`team_decisions.md`): ties are broken by UCI string
+  order, as agreed, but this makes the promotion letters sort b < n < q < r.
+  So underpromotions are picked before the queen promotion (80% of chosen
+  promotions), and alphabetical order favors a-file moves among quiet checks
+  and replies. A chess-aware tie-break (queen first, cheapest piece first)
+  is an option before G2 is cached.
 - **Not done yet:** G2's caches and runs (after the G1/G0/H1/B3 runs).
 
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
