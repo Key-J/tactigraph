@@ -152,6 +152,7 @@ caches built before this are single files, which still load as before.
 import copy
 import hashlib
 import json
+import multiprocessing
 import pickle
 import random
 import time
@@ -1449,6 +1450,39 @@ def graph_cache_path(
     return folder / f"{variant}{switches}_{split}_{n}.pt"
 
 
+def _build_cache_part(
+    rows: pd.DataFrame,
+    part_path: Path,
+    variant: str,
+    mobility: bool,
+    processes: int,
+    with_rule_edges: bool,
+    branch_policy: str,
+) -> None:
+    """Build one part of a graph cache and save it, compacted (run in a child process).
+
+    Called by ``load_or_build_graphs`` in a forked child process that exits
+    afterwards, which returns all of the part's memory to the system. The
+    part is written to a temporary name first and renamed when complete, so
+    an interrupted build never leaves a half-written part.
+
+    Args:
+        rows: The part's puzzles (at most ``CACHE_PART_SIZE``).
+        part_path: Where to save the part.
+        variant, mobility, processes, with_rule_edges, branch_policy: As in
+            ``build_graphs``.
+    """
+    # A forked child must not use the OpenMP thread pool it inherited: if the
+    # parent had already run multi-threaded torch operations, the child's first
+    # parallel region (e.g. collating the part for saving) deadlocks. PyTorch's
+    # DataLoader workers guard against this the same way.
+    torch.set_num_threads(1)
+    graphs = build_graphs(rows, variant, mobility, processes, with_rule_edges, branch_policy)
+    unfinished = part_path.with_suffix(".unfinished")
+    InMemoryDataset.save([compact_graph(graph) for graph in graphs], str(unfinished))
+    unfinished.replace(part_path)
+
+
 def load_or_build_graphs(
     rows: pd.DataFrame,
     split: str,
@@ -1495,11 +1529,18 @@ def load_or_build_graphs(
             for start in range(0, len(rows), CACHE_PART_SIZE):
                 part_path = path.with_name(f"{path.stem}.part{start // CACHE_PART_SIZE}.pt")
                 if not part_path.exists():
+                    # Each part is built in a short-lived child process, so this
+                    # process never holds graphs. Built in this process, the parts'
+                    # freed tensors stayed in its heap (11 GB after 10 G2 parts),
+                    # and every part's workers were forked from it (23 GB in all
+                    # with 12 workers, 2026-11-02).
                     part_rows = rows.iloc[start : start + CACHE_PART_SIZE]
-                    graphs = build_graphs(part_rows, variant, mobility, processes, with_rule_edges, branch_policy)
-                    unfinished = part_path.with_suffix(".unfinished")
-                    InMemoryDataset.save([compact_graph(graph) for graph in graphs], str(unfinished))
-                    unfinished.replace(part_path)  # an interrupted write never leaves a half-written part
+                    args = (part_rows, part_path, variant, mobility, processes, with_rule_edges, branch_policy)
+                    child = multiprocessing.get_context("fork").Process(target=_build_cache_part, args=args)
+                    child.start()
+                    child.join()
+                    if child.exitcode != 0:
+                        raise RuntimeError(f"building {part_path.name} failed (exit code {child.exitcode})")
                 part_paths.append(part_path.name)
             manifest.write_text(json.dumps({"parts": part_paths, "graphs": len(rows)}) + "\n")
         part_names = json.loads(manifest.read_text())["parts"]

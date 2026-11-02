@@ -26,6 +26,37 @@ baseline.
 
 ## Log
 
+### 2026-11-02: G2 caches build in bounded memory
+
+- **Problem.** The first full G2 build (100k training and 30k validation
+  puzzles, Forcing) nearly ran out of memory: 0.7 GB of 24 GB free, with swap
+  in use. It was stopped before anything crashed.
+  - The parts were built and saved in the main process, whose heap kept the
+    freed tensors of earlier parts.
+  - The training cache was loaded (5.3 GB) before the validation parts were
+    built.
+  - Each part's 12 workers were forked from that 11 GB process, and each
+    added about 1 GB of its own.
+- **Fix** (`load_or_build_graphs`): each part is built and saved in a
+  short-lived child process (`_build_cache_part`), so the calling process
+  never holds graphs, and its memory goes back to the system after every
+  part.
+  - A part that fails raises `RuntimeError` and leaves no cache behind (new
+    test).
+  - The child runs PyTorch on one thread. A forked child that inherits an
+    OpenMP thread pool already in use deadlocks in its first parallel
+    region, here the collation before saving. The full test suite hit this,
+    because earlier tests had used PyTorch. The cache test now starts the
+    thread pool first, and it deadlocks without the guard.
+  - Measured with 12 workers: the main process stays at 3.0 GB while parts
+    are built, and at least 15 GB stays free.
+- **Also fixed:** `run.py --graphs` reported a cache's size from its
+  single-file name, so it failed on caches saved in parts. It now adds up
+  the parts.
+- **Sizes:** a 10k-graph G2 part takes about 45 s to build with 12 workers
+  and 0.53 GB on disk (compact storage). The 100k training cache is 5.3 GB,
+  the 30k validation cache 1.6 GB.
+
 ### 2026-11-02: G2 graphs with branches (branch `g2-branches`, not merged yet)
 
 - **What landed** (on the branch `g2-branches`):

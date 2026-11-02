@@ -508,6 +508,7 @@ def test_cache_built_in_parts(tmp_path, monkeypatch):
     from tactigraph.model import feature_statistics
 
     monkeypatch.setattr(graphs_module, "CACHE_PART_SIZE", 2)
+    torch.ones(1_000_000).sum()  # start the OpenMP thread pool first, as a training process would have
     rows = pd.DataFrame([FIG1, CASTLING, EN_PASSANT, PROMOTION, mirror_row({**FIG1, "PuzzleId": "fig1b"})])
     dataset = load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)
     assert isinstance(dataset, PuzzleGraphParts) and len(dataset.parts) == 3
@@ -520,6 +521,23 @@ def test_cache_built_in_parts(tmp_path, monkeypatch):
     assert batch.num_graphs == 5
     stats = feature_statistics(dataset)
     assert stats["node"][0].shape == (dataset[0][PIECE].x.size(1),)
+
+
+def test_failed_cache_part_raises_and_leaves_no_cache(tmp_path, monkeypatch):
+    """If building a part fails (in its child process), loading raises and no part or manifest is left."""
+    import pandas as pd
+
+    import tactigraph.graphs as graphs_module
+    from tactigraph.graphs import load_or_build_graphs
+
+    def broken_build(*args, **kwargs):
+        raise ValueError("simulated failure")
+
+    monkeypatch.setattr(graphs_module, "build_graphs", broken_build)
+    rows = pd.DataFrame([FIG1])
+    with pytest.raises(RuntimeError, match="failed"):
+        load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)
+    assert not list(tmp_path.rglob("*.pt")) and not list(tmp_path.rglob("*.parts.json"))
 
 
 # ---------------------------------------------------------------------------

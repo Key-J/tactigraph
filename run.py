@@ -305,7 +305,7 @@ def build_graph_caches(variant: str, workers: int, ablation=None, branches: str 
     ``tactigraph.graphs.graph_cache_path``). Existing caches are reused.
 
     Args:
-        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"``.
         workers: Processes for building the graphs.
         ablation: ``None``, or an ``--ablation`` value for an ablated variant.
         branches: G2's branch policy.
@@ -319,10 +319,15 @@ def build_graph_caches(variant: str, workers: int, ablation=None, branches: str 
         start = time.perf_counter()
         switches = ablation_switches(ablation, branches)
         graphs = load_or_build_graphs(rows, split, variant, processes=workers, **switches)
+        count = len(graphs)
+        del graphs  # free the training graphs before the validation ones are built
         path = graph_cache_path(split, len(rows), variant, **switches)
-        size_gb = path.stat().st_size / 1e9
+        # A cache is one file, or (G2 and every newer cache) parts named <stem>.part<k>.pt.
+        files = [path] if path.exists() else sorted(path.parent.glob(f"{path.stem}.part*.pt"))
+        size_gb = sum(file.stat().st_size for file in files) / 1e9
         seconds = time.perf_counter() - start
-        print(f"{variant} {split}: {len(graphs):,} graphs, {size_gb:.2f} GB at {path} ({seconds:.0f} s)")
+        where = path if path.exists() else f"{path.parent / path.stem}.part*.pt ({len(files)} parts)"
+        print(f"{variant} {split}: {count:,} graphs, {size_gb:.2f} GB at {where} ({seconds:.0f} s)")
 
 
 def load_samples(workers: int) -> tuple:
