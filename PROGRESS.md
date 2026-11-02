@@ -26,6 +26,61 @@ baseline.
 
 ## Log
 
+### 2026-11-02: baseline B3 implemented (branch `b3-maia2`, not merged yet)
+
+- **What landed** (on the branch `b3-maia2`):
+  - `tactigraph/maia.py`: the Maia-2 + GRU core of the 2025 contest winner.
+    - Every position of the puzzle's line (s₋₁ with the setup move, then the
+      solution positions, up to 10) goes through Maia-2 exactly as Maia-2
+      was trained: from the side to move, mirrored when Black is to move.
+    - The bidirectional GRU (2 layers, hidden 512) reads, per position:
+      Maia-2's 1024-d embedding; how surprised Maia-2's move and auxiliary
+      heads are by the move played (their cross-entropies); and a move
+      embedding.
+    - A linear head predicts the rating, like the GNN. A small auxiliary
+      cross-entropy term (weight 0.1) keeps Maia-2's move predictions from
+      drifting during fine-tuning.
+  - `run.py --model b3` fine-tunes the published Maia-2 weights;
+    `--model b3-scratch` trains the same 33.4M-parameter network from
+    scratch.
+  - `maia2` is added to `pyproject.toml` with a torch override, because the
+    package declares `torch<2.9` but runs correctly under our torch.
+  - The shared training loop now also accepts models that return
+    `(ratings, auxiliary_loss)`; GNN training is unchanged.
+- **How it was checked** (`tests/test_maia.py`):
+  - The board tensors and legal-move masks equal the `maia2` package's own
+    preprocessing, for puzzles solved by White and by Black.
+  - On the Fig. 1 puzzle, our forward pass reproduces maia2's own move
+    probabilities and the numbers measured on 2026-10-12 (Qg8+ 45% at Elo
+    1100, 84% at 1900).
+  - A puzzle and its color-mirrored twin give identical inputs.
+  - Batching does not change predictions.
+  - **An independent reviewer** found no corrupting bug.
+    - Our inputs match maia2's training pipeline in 24,188 of 24,188 positions
+      (4,378 puzzles, including every castling, en passant and promotion
+      puzzle in the training sample, under mirroring).
+    - The GRU's final states equal per-puzzle unpadded runs, and batching
+      leaves predictions unchanged.
+    - The training loop is unchanged for the GNN.
+    - Its fixes are in:
+      - the whole line is used (a cap at 10 positions cut 0.4% of puzzles
+        short);
+      - the documentation now describes the surprise features exactly;
+      - Maia-2's unused value head is left out of the parameter count.
+- **Differences from G1 to report**, faithful to the original architecture:
+  - B3 never sees the position after the last move, and gets no explicit
+    capture, check or mate flags.
+  - Through the auxiliary loss, it gets extra supervision from the solution
+    moves that the GNN does not.
+- **Smoke run** (2,000 training puzzles, 2 epochs, sharing the GPU with
+  another job): it works end to end. Fine-tuned B3 reached 343 validation
+  RMSE, from scratch 410. Measured about 400 puzzles/s, i.e. about 4 minutes
+  per 100k-puzzle epoch.
+- **Not done yet:** real runs and B3's tuning (the same 20-configuration
+  budget as the GNN), after the GNN's core runs. The provisional choices
+  (10 positions, constant Elo 1500, auxiliary weight 0.1, learning rates) are
+  listed for the team to confirm.
+
 ### 2026-11-01: the real cause of the training memory blow-up, fixed
 
 - **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has

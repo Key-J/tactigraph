@@ -13,7 +13,10 @@ The network is run two ways on our splits:
   very large corpus of human games, so it is not a like-for-like comparison
   with the GNN.
 * Trained from scratch (``run.py --model b3-scratch``): the non-graph control,
-  with the same inputs and data as the GNN and no pretraining.
+  with the same data as the GNN and no pretraining. Its inputs are the same
+  line of moves, but not identical to G1's: it sees each position before its
+  move (never the position after the last move) and no explicit capture,
+  check or mate flags, as in the original architecture.
 
 Typical use::
 
@@ -27,8 +30,8 @@ Typical use::
 How a puzzle is presented
 -------------------------
 Every position of the puzzle's line from which a move is played (s_-1 with
-the setup move, then s_0, s_1, ... with the solution moves), up to
-``MAX_POSITIONS``, in order. Each position is shown to Maia-2 exactly as Maia-2
+the setup move, then s_0, s_1, ... with the solution moves), in order, all of
+them (``MAX_POSITIONS`` = ``None``; the longest line has 34 moves). Each position is shown to Maia-2 exactly as Maia-2
 was trained: from the side to move, mirrored when Black is to move (the move
 too), as an 18-plane board tensor (``maia2.utils.board_to_tensor``). Maia-2's
 skill inputs are set to one constant level (``SKILL_ELO``), because the solver
@@ -41,16 +44,22 @@ For every position the GRU receives, concatenated (as in the paper):
    and the binary cross-entropy of its auxiliary head against that move's
    side information (moving and captured piece, check, from- and
    to-squares, legal moves): how surprised a model of human play is by the
-   move;
+   move. Both are Maia-2's own training losses: the move cross-entropy is
+   over all 1,880 moves (not only the legal ones), and the side-information
+   cross-entropy is a mean over its 2,021 targets, 1,880 of which are the
+   legal-move mask, which depends on the position rather than the move;
 3. an embedding of the move played, from a 2-layer MLP.
 
 The GRU (2 layers, bidirectional, hidden size 512) reads the positions in
 order; its final states feed a linear head that predicts the standardized
 rating, ``y_hat = mu + s_y * head(...)``, like the GNN. Training adds
-``AUX_WEIGHT`` times the mean of those two cross-entropies to the loss (the
-paper's small auxiliary term, which keeps Maia-2's move predictions from
-drifting while it is fine-tuned); there is no inverse-rating-deviation
-weighting (both decided 2026-11-01).
+``AUX_WEIGHT`` times the sum of those two cross-entropies (averaged over the
+batch's positions) to the loss, i.e. a small multiple of Maia-2's own
+training loss without its value term. This is the paper's auxiliary term,
+which keeps Maia-2's move predictions from drifting while it is fine-tuned;
+it also gives B3 extra supervision from the solution moves that the GNN does
+not get. There is no inverse-rating-deviation weighting (both decided
+2026-11-01).
 
 The model trains through the shared loop in ``tactigraph.train`` (the model
 returns ``(ratings, auxiliary_loss)``, which the loop understands) and writes
@@ -87,9 +96,9 @@ from maia2.utils import (
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence, pad_sequence
 
-# Positions per puzzle given to the GRU (s_-1 and up to 9 solution moves):
-# enough for the whole line of more than 99% of puzzles.
-MAX_POSITIONS = 10
+# Positions per puzzle given to the GRU; None = the whole line, like G1 (a cap
+# of 10 would cut 0.4% of puzzles short).
+MAX_POSITIONS = None
 # Maia-2's skill inputs (both players), one constant level: the solver is unknown.
 SKILL_ELO = 1500
 # Weight of the auxiliary cross-entropy term in the training loss.
@@ -111,7 +120,8 @@ def maia_line(fen: str, moves: str) -> list:
         moves: The puzzle's moves in UCI, space-separated (setup move first).
 
     Returns:
-        Up to ``MAX_POSITIONS`` pairs ``(fen, move)``, in order: the position
+        One pair ``(fen, move)`` per move of the line (at most
+        ``MAX_POSITIONS`` if that is set), in order: the position
         from the side to move (mirrored when Black is to move, as Maia-2 does)
         and the move played from it in the same orientation.
 
@@ -120,7 +130,7 @@ def maia_line(fen: str, moves: str) -> list:
     """
     board = chess.Board(fen)
     line = []
-    for uci in moves.split()[:MAX_POSITIONS]:
+    for uci in moves.split()[:MAX_POSITIONS]:  # [:None] keeps the whole line
         move = chess.Move.from_uci(uci)
         if not board.is_legal(move):
             raise ValueError(f"illegal move {uci} in {board.fen()}")
@@ -145,6 +155,10 @@ def encode_position(fen: str, move: str) -> tuple:
         float tensor [SIDE_INFO_DIM] of ``maia2.utils.get_side_info``.
     """
     board = chess.Board(fen)
+    # maia2's get_side_info treats any "e1g1"/"e1c1" move as castling, so a
+    # rook or queen making that move gets the castling rook's squares too
+    # (0.09% of positions). Maia-2 was trained with the same targets, so B3
+    # keeps them.
     _, side_info = get_side_info(board, move, MOVE_INDEX)
     return board_to_tensor(board), MOVE_INDEX[move], side_info
 
@@ -253,6 +267,10 @@ def maia_backbone(pretrained: bool) -> MAIA2Model:
 class MaiaGRU(nn.Module):
     """B3: Maia-2 reads each position, a bidirectional GRU reads the sequence, a linear head rates the puzzle.
 
+    ``unused_parameter_prefixes`` names Maia-2's value head, which B3 never
+    uses (it gets no gradient), so ``tactigraph.model.count_parameters``
+    leaves it out of the reported count.
+
     Args:
         pretrained: Start Maia-2 from its published weights (B3) or from
             scratch (B3-scratch).
@@ -263,6 +281,8 @@ class MaiaGRU(nn.Module):
         dropout: Dropout between the GRU layers and before the head.
         aux_weight: Weight of the auxiliary cross-entropy term.
     """
+
+    unused_parameter_prefixes = ("maia.fc_3",)  # Maia-2's value head (fc_3 and fc_3_1)
 
     def __init__(
         self,

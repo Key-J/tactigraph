@@ -269,7 +269,11 @@ class TactiGraphGNN(nn.Module):
 
 
 def count_parameters(model: nn.Module) -> int:
-    """Number of trainable parameters, leaving out the unused ``lin_skip`` weights.
+    """Number of trainable parameters, leaving out weights the model never uses.
+
+    Always leaves out ``TransformerConv``'s unused ``lin_skip`` weights, and
+    any parameter whose name starts with one of the model's
+    ``unused_parameter_prefixes`` (e.g. Maia-2's value head in B3).
 
     Args:
         model: Any module.
@@ -277,4 +281,9 @@ def count_parameters(model: nn.Module) -> int:
     Returns:
         The parameter count to report.
     """
-    return sum(p.numel() for name, p in model.named_parameters() if p.requires_grad and "lin_skip" not in name)
+    unused = tuple(getattr(model, "unused_parameter_prefixes", ()))
+    return sum(
+        p.numel()
+        for name, p in model.named_parameters()
+        if p.requires_grad and "lin_skip" not in name and not (unused and name.startswith(unused))
+    )
