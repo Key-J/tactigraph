@@ -26,6 +26,35 @@ baseline.
 
 ## Log
 
+### 2026-11-02: GNN search finished (20 configurations on G1)
+
+- **Result** (`results/tuning/gnn_search.csv`, per-trial histories in
+  `results/tuning/gnn_trials/`; about 4.9 GPU-hours in all). Best
+  five by validation RMSE:
+
+  | trial | val RMSE | width | layers | feed-forward | dropout | weight decay | lr | schedule |
+  |---|---|---|---|---|---|---|---|---|
+  | 1 | 254.76 | 192 | 3 | on | 0.2 | 0.001 | 0.001 | none |
+  | 15 | 255.73 | 192 | 3 | on | 0.1 | 0.0001 | 0.001 | none |
+  | 13 | 257.16 | 128 | 4 | on | 0.1 | 0.01 | 0.001 | cosine |
+  | 11 | 257.25 | 64 | 3 | off | 0.3 | 0.01 | 0.001 | cosine |
+  | 5 | 257.38 | 192 | 3 | on | 0.3 | 0.0001 | 0.0003 | cosine |
+
+- **Winner** (`results/tuning/gnn_best.json`, now used by every GNN run):
+  width 192, 3 layers, the feed-forward block, dropout 0.2, weight decay
+  1e-3, learning rate 1e-3, no schedule. That is 4,214,401 parameters, against
+  2,201,601 in the first run.
+- **The search is flat.** All 20 configurations fall between 254.8 and
+  267.8, like B2's. Patterns:
+  - The top two are both width 192 with 3 layers and the feed-forward block.
+  - 3 layers do slightly better than 4, although the pilot's hop distances
+    suggested 4.
+  - Weight decay 0.01 tends to sit at the bottom.
+
+  Every configuration peaks within 3–13 epochs, so the 100k training puzzles
+  (and label noise) are probably the limit rather than the settings.
+- **Next:** G1 and G0 with these settings, seeds 0–2 (running now), then H1.
+
 ### 2026-11-02: H1 and architecture variants ready to run
 
 - **H1** (`--ablation norule`), from the proposal: G1 without the attacks,

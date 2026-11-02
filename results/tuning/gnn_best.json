@@ -1,0 +1,9 @@
+{
+  "dropout": 0.2,
+  "weight_decay": 0.001,
+  "lr": 0.001,
+  "schedule": "none",
+  "hidden": 192,
+  "num_layers": 3,
+  "feed_forward": true
+}
