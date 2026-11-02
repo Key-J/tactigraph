@@ -26,6 +26,21 @@ baseline.
 
 ## Log
 
+### 2026-11-01: the real cause of the training memory blow-up, fixed
+
+- **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has
+  returned. With DataLoader workers, each worker gradually fills its own
+  copy of the whole 3 GB training set. That is what exhausted 16 GB earlier
+  tonight; the earlier explanation in this log (workers copying the parent
+  process's memory) was wrong.
+- **Fix.** `PuzzleGraphs.get` now cuts each graph out of the collated
+  tensors without caching it. Measured with 4 workers: memory stays flat
+  (+2.9 GB over two epochs, against +1.5–2 GB more per epoch before).
+- **Effect.** GNN training loads batches with 4 workers in parallel with the
+  GPU (`LOADER_WORKERS` in `run.py`) instead of spending about 40 s per epoch
+  in the main process. The GNN search was restarted to use it; no trial had
+  finished yet.
+
 ### 2026-11-01: GNN search started, and a first error analysis
 
 - **GNN search** (`uv run python run.py --model gnn --tune`):
