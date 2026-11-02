@@ -34,7 +34,6 @@ Typical use::
 feature tables cached under ``cache/features/``.
 """
 
-import random
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -58,6 +57,7 @@ from tactigraph.graphs import (
     piece_mobility,
     solver_view_line,
 )
+from tactigraph.train import sample_configurations
 
 # Version of the feature definitions; bump it when puzzle_features changes, so
 # cached feature tables from older code are not reused.
@@ -396,8 +396,10 @@ def predict_lightgbm(model, X) -> np.ndarray:
 def tune_lightgbm(X_train, y_train, X_val, y_val, trials: int = 20, search_seed: int = 0, threads: int = 0) -> tuple:
     """Random search over ``B2_SEARCH_SPACE``, scored by validation RMSE.
 
-    Every configuration is trained once, with seed 0. The number of trials is
-    the tuning budget; the GNN search gets the same number.
+    The configurations come from ``tactigraph.train.sample_configurations``
+    (the same sampler as the GNN search), and each is trained once, with
+    seed 0. The number of trials is the tuning budget; the GNN search gets the
+    same number.
 
     Args:
         X_train, y_train: Training features and ratings.
@@ -411,18 +413,15 @@ def tune_lightgbm(X_train, y_train, X_val, y_val, trials: int = 20, search_seed:
         with one row per trial (its parameters, ``rmse`` and ``trees``),
         sorted by RMSE.
     """
-    rng = random.Random(search_seed)
-    rows, seen = [], set()
-    while len(rows) < trials:
-        params = {name: rng.choice(values) for name, values in B2_SEARCH_SPACE.items()}
-        key = tuple(params.values())
-        if key in seen:  # draw without repeats
-            continue
-        seen.add(key)
+    rows = []
+    for params in sample_configurations(B2_SEARCH_SPACE, trials, search_seed):
         model = train_lightgbm(X_train, y_train, X_val, y_val, params, seed=0, threads=threads)
         error = predict_lightgbm(model, X_val) - np.asarray(y_val, dtype=float)
         rows.append({**params, "rmse": float(np.sqrt(np.mean(error**2))), "trees": model.best_iteration})
     results = pd.DataFrame(rows).sort_values("rmse").reset_index(drop=True)
-    best = {name: results.loc[0, name] for name in B2_SEARCH_SPACE}
-    best = {name: (int(value) if name in ("num_leaves", "min_data_in_leaf") else float(value)) for name, value in best.items()}
+    integer_settings = ("num_leaves", "min_data_in_leaf")
+    best = {
+        name: int(results.loc[0, name]) if name in integer_settings else float(results.loc[0, name])
+        for name in B2_SEARCH_SPACE
+    }
     return best, results

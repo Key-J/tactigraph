@@ -9,6 +9,7 @@ Examples::
     uv run python run.py --model b1                # baseline B1
     uv run python run.py --model b2 --tune         # B2: search LightGBM settings on validation
     uv run python run.py --model b2 --seed 0       # B2 with the chosen settings
+    uv run python run.py --model gnn --tune        # search the GNN settings on G1 (resumable)
     uv run python run.py --evaluate                # score every prediction file
     uv run python run.py --model gnn --graph g1 --seed 0
     uv run python run.py --model b3-scratch --seed 0
@@ -105,7 +106,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument(
         "--tune",
         action="store_true",
-        help="with --model b2: search the LightGBM settings on the validation subsample and save the best",
+        help=(
+            "with --model b2 or --model gnn (G1): search the settings on the validation subsample "
+            "and save the best (results/tuning/)"
+        ),
     )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
@@ -180,25 +184,43 @@ def describe_puzzle(puzzle_id: str, variant: str) -> None:
     print(describe_graph(graph))
 
 
-# First-run GNN settings (provisional, not tuned yet; see PROGRESS.md). Every
-# GNN variant uses the same ones, so they share one hidden width.
+# First-run GNN settings, used until a search has written
+# results/tuning/gnn_best.json (see gnn_settings). Every GNN variant uses the
+# same settings, so they share one hidden width.
 GNN_SETTINGS = {
     "hidden": 128,
     "num_layers": 4,  # the pilot found over half of connected piece pairs more than 3 hops apart
     "heads": 4,
     "dropout": 0.1,
+    "feed_forward": False,
     "lr": 1e-3,
     "weight_decay": 1e-4,
+    "schedule": "none",
     "batch_size": 128,
     "max_epochs": 40,
     "patience": 5,
 }
+# The GNN search (run.py --model gnn --tune): tuned on G1, and the winner is
+# reused for every GNN variant (decided 2026-11-01). The grid leans towards
+# regularization because the first G1 run overfit after 7 epochs.
+GNN_SEARCH_SPACE = {
+    "dropout": [0.1, 0.2, 0.3],
+    "weight_decay": [1e-4, 1e-3, 1e-2],
+    "lr": [3e-4, 1e-3],
+    "schedule": ["none", "cosine"],
+    "hidden": [64, 128, 192],
+    "num_layers": [3, 4],
+    "feed_forward": [False, True],
+}
+GNN_SEARCH_MAX_EPOCHS = 30  # per trial, with early stopping (patience 5)
+GNN_BEST_PATH = RESULTS_DIR / "tuning" / "gnn_best.json"
 LOGS_DIR = RESULTS_DIR / "logs"
 CHECKPOINT_DIR = Path(__file__).parent / "checkpoints"
 
 PILOT_SIZE = 5_000
-# Tuning budget: configurations tried by every model's search (B2 now, the GNN later).
-B2_TRIALS = 20
+# Tuning budget: the number of configurations every model's search tries
+# (B2's LightGBM and the GNN), so all compared models are tuned equally.
+TUNING_BUDGET = 20
 
 
 def run_graph_pilot(workers: int) -> None:
@@ -240,7 +262,8 @@ def build_graph_caches(variant: str, workers: int) -> None:
         graphs = load_or_build_graphs(rows, split, variant, processes=workers)
         path = graph_cache_path(split, len(rows), variant)
         size_gb = path.stat().st_size / 1e9
-        print(f"{variant} {split}: {len(graphs):,} graphs, {size_gb:.2f} GB at {path} ({time.perf_counter() - start:.0f} s)")
+        seconds = time.perf_counter() - start
+        print(f"{variant} {split}: {len(graphs):,} graphs, {size_gb:.2f} GB at {path} ({seconds:.0f} s)")
 
 
 def load_samples(workers: int) -> tuple:
@@ -261,7 +284,7 @@ def load_samples(workers: int) -> tuple:
 def run_b2(args: argparse.Namespace):
     """Baseline B2: tune LightGBM, or train it with the tuned settings.
 
-    With ``--tune``, tries ``B2_TRIALS`` configurations on the validation
+    With ``--tune``, tries ``TUNING_BUDGET`` configurations on the validation
     subsample and writes ``results/tuning/b2_search.csv`` (every trial) and
     ``results/tuning/b2_best.json`` (the chosen settings). Without it, trains
     one model with the saved settings and the given seed.
@@ -281,7 +304,9 @@ def run_b2(args: argparse.Namespace):
     y_train, y_val = train["Rating"].to_numpy(dtype=float), val["Rating"].to_numpy(dtype=float)
     best_path = TUNING_DIR / "b2_best.json"
     if args.tune:
-        best, results = tune_lightgbm(X_train, y_train, X_val, y_val, trials=B2_TRIALS, threads=args.workers)
+        best, results = tune_lightgbm(
+            X_train, y_train, X_val, y_val, trials=TUNING_BUDGET, threads=args.workers
+        )
         TUNING_DIR.mkdir(parents=True, exist_ok=True)
         results.to_csv(TUNING_DIR / "b2_search.csv", index=False)
         best_path.write_text(json.dumps(best, indent=2) + "\n")
@@ -296,45 +321,74 @@ def run_b2(args: argparse.Namespace):
     return pd.DataFrame({"puzzle_id": val["PuzzleId"].to_numpy(dtype=str), "y_pred": predict_lightgbm(model, X_val)})
 
 
-def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
-    """Train the relational graph transformer on one graph variant.
-
-    Loads (or builds) the cached graphs of the training sample and the
-    validation subsample, trains with ``GNN_SETTINGS`` and early stopping on
-    the validation subsample, saves the best weights to
-    ``checkpoints/<run name>/best.pt`` and the per-epoch history to
-    ``results/logs/<run name>.csv``.
-
-    Args:
-        args: Options from ``parse_args`` (``graph``, ``seed``, ``workers``).
-        run_name: Name of the run, e.g. ``g1_seed0``.
+def gnn_settings() -> tuple:
+    """The settings a GNN run uses: the search's winner if it exists, else the first-run ones.
 
     Returns:
-        The predictions for the validation subsample (columns ``puzzle_id``,
-        ``y_pred``).
+        ``(settings, source)``: the settings dict (``GNN_SETTINGS`` with the
+        tuned values from ``results/tuning/gnn_best.json`` laid over it) and a
+        short description of where they came from.
+    """
+    if GNN_BEST_PATH.exists():
+        tuned = json.loads(GNN_BEST_PATH.read_text())
+        return {**GNN_SETTINGS, **tuned}, f"tuned ({GNN_BEST_PATH.name})"
+    return dict(GNN_SETTINGS), "first-run defaults (no search results yet)"
+
+
+def load_graph_samples(variant: str, workers: int) -> tuple:
+    """Load the cached graphs of the training sample and validation subsample.
+
+    Args:
+        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        workers: Processes for building the graphs if a cache is missing.
+
+    Returns:
+        ``(train_graphs, val_graphs, ratings)``: two ``PuzzleGraphs``
+        datasets and the training ratings (NumPy array), which set the
+        model's target mean and scale.
+    """
+    from tactigraph.graphs import load_or_build_graphs  # local import: loads torch
+
+    train, val = load_samples(workers)
+    train_graphs = load_or_build_graphs(train, "train", variant, processes=workers)
+    val_graphs = load_or_build_graphs(val, "val", variant, processes=workers)
+    return train_graphs, val_graphs, train["Rating"].to_numpy(dtype=float)
+
+
+def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, checkpoint_path=None) -> tuple:
+    """Build and train one relational graph transformer.
+
+    Args:
+        settings: A dict with the keys of ``GNN_SETTINGS``.
+        train_graphs: Training graphs (``PuzzleGraphs``).
+        val_graphs: Validation graphs, used for early stopping.
+        ratings: Training ratings, for the target mean and s.d.
+        seed: Random seed (weight initialization, batch order, dropout).
+        checkpoint_path: Where to save the best weights; ``None`` keeps them
+            in memory only (used by the search).
+
+    Returns:
+        ``(model, history, val_loader)``: the model holding its best epoch's
+        weights, the per-epoch history from ``train_model``, and the
+        validation loader (for predictions).
     """
     from torch_geometric.loader import DataLoader
 
-    from tactigraph.graphs import load_or_build_graphs
     from tactigraph.model import TactiGraphGNN, count_parameters, feature_statistics
-    from tactigraph.train import device, predict, set_seed, train_model
+    from tactigraph.train import device, set_seed, train_model
 
-    settings = GNN_SETTINGS
-    train, val = load_samples(args.workers)
-    train_graphs = load_or_build_graphs(train, "train", args.graph, processes=args.workers)
-    val_graphs = load_or_build_graphs(val, "val", args.graph, processes=args.workers)
-    ratings = train["Rating"].to_numpy(dtype=float)
-    set_seed(args.seed)
+    set_seed(seed)
     model = TactiGraphGNN(
         hidden=settings["hidden"],
         num_layers=settings["num_layers"],
         heads=settings["heads"],
         dropout=settings["dropout"],
+        feed_forward=settings["feed_forward"],
         target_mean=ratings.mean(),
         target_sd=ratings.std(),
         feature_stats=feature_statistics(train_graphs),
     )
-    print(f"{run_name}: {count_parameters(model):,} parameters, training on {device}")
+    print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
     # Batches are assembled in this process (no loader workers). Workers are
     # forked from a process holding several GB, and each one gradually copies
     # that memory as it allocates: with 8 workers a 16 GB machine ran out of
@@ -350,11 +404,102 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         weight_decay=settings["weight_decay"],
         max_epochs=settings["max_epochs"],
         patience=settings["patience"],
-        checkpoint_path=CHECKPOINT_DIR / run_name / "best.pt",
+        schedule=settings["schedule"],
+        checkpoint_path=checkpoint_path,
     )
+    return model, history, val_loader
+
+
+def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
+    """Train the relational graph transformer on one graph variant.
+
+    Uses the settings from ``gnn_settings`` (the search's winner once it
+    exists), trains with early stopping on the validation subsample, saves the
+    best weights and the settings to ``checkpoints/<run name>/`` and the
+    per-epoch history to ``results/logs/<run name>.csv``.
+
+    Args:
+        args: Options from ``parse_args`` (``graph``, ``seed``, ``workers``).
+        run_name: Name of the run, e.g. ``g1_seed0``.
+
+    Returns:
+        The predictions for the validation subsample (columns ``puzzle_id``,
+        ``y_pred``).
+    """
+    from tactigraph.train import predict
+
+    settings, source = gnn_settings()
+    print(f"{run_name}: settings {source}: {settings}", flush=True)
+    train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers)
+    checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
+    model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
+    (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     history.to_csv(LOGS_DIR / f"{run_name}.csv", index=False)
     return predict(model, val_loader)
+
+
+def tune_gnn(args: argparse.Namespace) -> None:
+    """Search the GNN settings on G1: ``TUNING_BUDGET`` configurations, resumable.
+
+    The configurations are drawn by ``sample_configurations`` from
+    ``GNN_SEARCH_SPACE`` (search seed 0). Each is trained once, with seed 0,
+    for at most ``GNN_SEARCH_MAX_EPOCHS`` epochs with early stopping on the
+    validation subsample. Every finished trial is appended at once to
+    ``results/tuning/gnn_search.csv`` (its history to
+    ``results/tuning/gnn_trials/trial_<k>.csv``), and a rerun skips the
+    trials already there, so an interrupted search loses at most one trial.
+    When all trials are done, the best configuration (lowest validation RMSE)
+    is written to ``results/tuning/gnn_best.json``, which every later GNN run
+    uses.
+
+    Args:
+        args: Options from ``parse_args``; the search runs on G1 only.
+    """
+    import time
+
+    import torch
+
+    from tactigraph.model import count_parameters
+    from tactigraph.train import append_trial, finished_trials, sample_configurations
+
+    if args.graph != "g1":
+        raise SystemExit("the GNN search runs on G1; its result is reused for every GNN variant")
+    search_path = TUNING_DIR / "gnn_search.csv"
+    configurations = sample_configurations(GNN_SEARCH_SPACE, TUNING_BUDGET, seed=0)
+    done = finished_trials(search_path)
+    print(f"GNN search: {len(configurations)} configurations, {len(done)} already finished", flush=True)
+    if len(done) < len(configurations):
+        (TUNING_DIR / "gnn_trials").mkdir(parents=True, exist_ok=True)
+        train_graphs, val_graphs, ratings = load_graph_samples("g1", args.workers)
+        for trial, configuration in enumerate(configurations):
+            if trial in done:
+                continue
+            settings = {**GNN_SETTINGS, **configuration, "max_epochs": GNN_SEARCH_MAX_EPOCHS}
+            print(f"trial {trial}: {configuration}", flush=True)
+            start = time.perf_counter()
+            model, history, _ = train_gnn(settings, train_graphs, val_graphs, ratings, seed=0)
+            best = history.loc[history["val_rmse"].idxmin()]
+            append_trial(
+                search_path,
+                {
+                    "trial": trial,
+                    **configuration,
+                    "val_rmse": round(float(best["val_rmse"]), 2),
+                    "best_epoch": int(best["epoch"]),
+                    "epochs": len(history),
+                    "minutes": round((time.perf_counter() - start) / 60, 1),
+                    "parameters": count_parameters(model),
+                },
+            )
+            history.to_csv(TUNING_DIR / "gnn_trials" / f"trial_{trial:02d}.csv", index=False)
+            del model
+            torch.cuda.empty_cache()
+    results = pd.read_csv(search_path).sort_values("val_rmse")
+    best_trial = int(results.iloc[0]["trial"])
+    GNN_BEST_PATH.write_text(json.dumps(configurations[best_trial], indent=2) + "\n")
+    print(results.head(5).to_string(index=False))
+    print(f"best: trial {best_trial} -> {GNN_BEST_PATH}")
 
 
 def evaluate_all(workers: int) -> pd.DataFrame:
@@ -425,6 +570,9 @@ def main(argv=None) -> None:
         if preds is None:  # --tune only searches the settings
             return
     elif args.model == "gnn":
+        if args.tune:  # --tune only searches the settings
+            tune_gnn(args)
+            return
         preds = run_gnn(args, run_name)
     else:
         raise SystemExit(f"Not implemented yet: --model {args.model}")

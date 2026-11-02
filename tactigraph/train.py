@@ -8,7 +8,8 @@ early stopping and seeds, which is what makes "equally tuned" true.
 
 What the loop does:
 
-* AdamW with gradient-norm clipping.
+* AdamW with gradient-norm clipping, and optionally a cosine learning-rate
+  schedule.
 * Loss: mean squared error on standardized ratings, ``((y_hat - y) / s_y)^2``
   with s_y the training standard deviation, so the loss is on the same scale
   for every model.
@@ -33,6 +34,11 @@ Typical use::
 
 Checkpoints go under ``checkpoints/`` (gitignored); load them with
 ``torch.load(path, map_location="cpu")``.
+
+Hyperparameter searches (B2's and the GNN's) share three helpers:
+``sample_configurations`` draws distinct random configurations from a grid
+reproducibly, ``append_trial`` records each finished trial at once, and
+``finished_trials`` tells an interrupted search which trials to skip.
 """
 
 import random
@@ -107,6 +113,7 @@ def train_model(
     max_epochs: int = 40,
     patience: int = 5,
     clip_norm: float = 1.0,
+    schedule: str = "none",
     checkpoint_path=None,
     device: str = device,
 ) -> pd.DataFrame:
@@ -123,20 +130,33 @@ def train_model(
         max_epochs: Upper limit on epochs.
         patience: Stop after this many epochs without a better validation RMSE.
         clip_norm: Gradient-norm clipping threshold.
+        schedule: ``"none"`` keeps the learning rate constant; ``"cosine"``
+            decays it along a half cosine from ``lr`` to 0 over ``max_epochs``
+            (so a run stopped early never reaches the low end).
         checkpoint_path: Where to save the best weights (``state_dict``);
             ``None`` keeps them in memory only.
         device: Where to train.
 
     Returns:
-        One row per epoch: ``epoch``, ``train_loss`` (standardized MSE),
-        ``val_rmse``, ``seconds``, ``best`` (whether this epoch is the best so
-        far). On return, ``model`` holds the best epoch's weights.
+        One row per epoch: ``epoch``, ``lr`` (the learning rate used in that
+        epoch), ``train_loss`` (standardized MSE), ``val_rmse``, ``seconds``,
+        ``best`` (whether this epoch is the best so far). On return, ``model``
+        holds the best epoch's weights.
+
+    Raises:
+        ValueError: For an unknown ``schedule``.
     """
+    if schedule not in ("none", "cosine"):
+        raise ValueError(f"schedule must be 'none' or 'cosine', got {schedule!r}")
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    scheduler = None
+    if schedule == "cosine":
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max_epochs)
     best_rmse, best_state, epochs_without_gain, history = float("inf"), None, 0, []
     for epoch in range(1, max_epochs + 1):
         start = time.perf_counter()
+        epoch_lr = optimizer.param_groups[0]["lr"]
         model.train()
         total, count = 0.0, 0
         for batch in train_loader:
@@ -148,6 +168,8 @@ def train_model(
             optimizer.step()
             total += loss.item() * batch.y.numel()
             count += batch.y.numel()
+        if scheduler is not None:
+            scheduler.step()  # once per epoch
         val_rmse = _rmse(model, val_loader, device)
         improved = val_rmse < best_rmse
         if improved:
@@ -161,6 +183,7 @@ def train_model(
         history.append(
             {
                 "epoch": epoch,
+                "lr": epoch_lr,
                 "train_loss": total / count,
                 "val_rmse": val_rmse,
                 "seconds": time.perf_counter() - start,
@@ -176,3 +199,76 @@ def train_model(
             break
     model.load_state_dict(best_state)
     return pd.DataFrame(history)
+
+
+# ---------------------------------------------------------------------------
+# Hyperparameter search helpers (shared by the B2 and GNN searches)
+# ---------------------------------------------------------------------------
+
+
+def sample_configurations(space: dict, trials: int, seed: int = 0) -> list:
+    """Draw distinct random configurations from a grid, reproducibly.
+
+    Each configuration picks one value per setting, uniformly at random, and
+    a configuration is never drawn twice. The same ``space``, ``trials`` and
+    ``seed`` always give the same list, so a search can be rerun or resumed.
+
+    Args:
+        space: Setting name -> list of candidate values (the order of the
+            names and values matters for reproducibility).
+        trials: How many configurations to draw.
+        seed: Seed of the draw.
+
+    Returns:
+        List of ``trials`` dicts, setting name -> value.
+
+    Raises:
+        ValueError: If the grid has fewer than ``trials`` distinct configurations.
+    """
+    size = 1
+    for values in space.values():
+        size *= len(values)
+    if trials > size:
+        raise ValueError(f"asked for {trials} distinct configurations, but the grid only has {size}")
+    rng = random.Random(seed)
+    configurations, seen = [], set()
+    while len(configurations) < trials:
+        configuration = {name: rng.choice(values) for name, values in space.items()}
+        key = tuple(configuration.values())
+        if key not in seen:  # draw without repeats
+            seen.add(key)
+            configurations.append(configuration)
+    return configurations
+
+
+def append_trial(path, row: dict) -> None:
+    """Append one finished trial to a search's results CSV (creating it if needed).
+
+    Writing each trial as soon as it finishes means an interrupted search
+    loses at most the trial in progress; ``finished_trials`` tells a rerun
+    which ones to skip.
+
+    Args:
+        path: The search's CSV, e.g. ``results/tuning/gnn_search.csv``.
+        row: The trial's values; must include ``"trial"`` (its index in the
+            list from ``sample_configurations``). Every row of one file has
+            the same keys.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
+
+
+def finished_trials(path) -> set:
+    """Indices of the trials already recorded in a search's results CSV.
+
+    Args:
+        path: The search's CSV (it may not exist yet).
+
+    Returns:
+        Set of trial indices (empty if the file does not exist).
+    """
+    path = Path(path)
+    if not path.exists():
+        return set()
+    return set(pd.read_csv(path)["trial"].astype(int))
