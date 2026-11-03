@@ -18,6 +18,11 @@ What the loop does:
 * After every epoch, RMSE on the validation subsample; the best epoch's
   weights are kept (saved to a checkpoint) and training stops after
   ``patience`` epochs without improvement.
+* Optionally (``ema_decay``), an exponential moving average of the weights
+  is kept alongside the trained ones, updated after every optimizer step.
+  Validation, early stopping, the checkpoint and the returned model then use
+  the averaged weights, which smooths out the epoch-to-epoch noise of the
+  validation RMSE; the raw weights' RMSE is logged next to it.
 
 Typical use::
 
@@ -122,6 +127,45 @@ def _rmse(model: nn.Module, loader, device: str) -> float:
     return (squared / count) ** 0.5
 
 
+class WeightAverage:
+    """Exponential moving average of a model's weights (EMA).
+
+    After every optimizer step, each floating-point entry of the model's
+    ``state_dict`` (parameters and float buffers) moves the average towards
+    its current value: ``average <- decay_t * average + (1 - decay_t) * value``,
+    with ``decay_t = min(decay, (1 + t) / (10 + t))`` at step t, so the average
+    follows the weights closely at first instead of remembering the random
+    initialization. Integer buffers (e.g. BatchNorm's batch counter) are
+    copied as they are.
+
+    Args:
+        model: The model being trained.
+        decay: Long-run decay; 0.999 averages over roughly the last 1,000
+            steps (about 1.3 epochs of 100k puzzles at batch size 128).
+    """
+
+    def __init__(self, model: nn.Module, decay: float):
+        if not 0.0 < decay < 1.0:
+            raise ValueError(f"ema_decay must be in (0, 1), got {decay}")
+        self.decay, self.steps = decay, 0
+        self.average = {name: value.detach().clone() for name, value in model.state_dict().items()}
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> None:
+        """Move the average one step towards the model's current weights."""
+        self.steps += 1
+        decay = min(self.decay, (1 + self.steps) / (10 + self.steps))
+        for name, value in model.state_dict().items():
+            if value.is_floating_point():
+                self.average[name].lerp_(value.detach(), 1.0 - decay)
+            else:
+                self.average[name].copy_(value)
+
+    def state_dict(self) -> dict:
+        """A copy of the averaged weights, loadable with ``model.load_state_dict``."""
+        return {name: value.clone() for name, value in self.average.items()}
+
+
 def train_model(
     model: nn.Module,
     train_loader,
@@ -133,6 +177,7 @@ def train_model(
     patience: int = 5,
     clip_norm: float = 1.0,
     schedule: str = "none",
+    ema_decay: float | None = None,
     checkpoint_path=None,
     device: str = device,
 ) -> pd.DataFrame:
@@ -154,6 +199,10 @@ def train_model(
         schedule: ``"none"`` keeps the learning rate constant; ``"cosine"``
             decays it along a half cosine from ``lr`` to 0 over ``max_epochs``
             (so a run stopped early never reaches the low end).
+        ema_decay: ``None`` (default) validates and keeps the trained weights
+            themselves; a number in (0, 1), e.g. 0.999, keeps a
+            ``WeightAverage`` with that decay and validates, checkpoints and
+            returns the averaged weights instead.
         checkpoint_path: Where to save the best weights (``state_dict``);
             ``None`` keeps them in memory only.
         device: Where to train.
@@ -161,12 +210,15 @@ def train_model(
     Returns:
         One row per epoch: ``epoch``, ``lr`` (the learning rate used in that
         epoch), ``train_loss`` (standardized MSE), ``aux_loss`` (mean
-        auxiliary loss, 0 for models without one), ``val_rmse``, ``seconds``,
-        ``best`` (whether this epoch is the best so far). On return, ``model``
-        holds the best epoch's weights.
+        auxiliary loss, 0 for models without one), ``val_rmse`` (of the
+        averaged weights when ``ema_decay`` is set), ``val_rmse_raw`` (only
+        with ``ema_decay``: the trained weights' RMSE, for comparison),
+        ``seconds``, ``best`` (whether this epoch is the best so far). On
+        return, ``model`` holds the best epoch's weights (averaged ones with
+        ``ema_decay``).
 
     Raises:
-        ValueError: For an unknown ``schedule``.
+        ValueError: For an unknown ``schedule`` or an ``ema_decay`` outside (0, 1).
     """
     if schedule not in ("none", "cosine"):
         raise ValueError(f"schedule must be 'none' or 'cosine', got {schedule!r}")
@@ -175,6 +227,7 @@ def train_model(
     scheduler = None
     if schedule == "cosine":
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max_epochs)
+    average = WeightAverage(model, ema_decay) if ema_decay is not None else None
     best_rmse, best_state, epochs_without_gain, history = float("inf"), None, 0, []
     for epoch in range(1, max_epochs + 1):
         start = time.perf_counter()
@@ -193,14 +246,30 @@ def train_model(
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), clip_norm)
             optimizer.step()
+            if average is not None:
+                average.update(model)
             count += batch.y.numel()
         if scheduler is not None:
             scheduler.step()  # once per epoch
-        val_rmse = _rmse(model, val_loader, device)
+        extra = {}
+        if average is None:
+            val_rmse = _rmse(model, val_loader, device)
+            epoch_state = None
+        else:
+            # Score the trained weights, then the average (swapped in and
+            # back out, so training continues from the trained weights).
+            extra["val_rmse_raw"] = _rmse(model, val_loader, device)
+            trained_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
+            epoch_state = average.state_dict()
+            model.load_state_dict(epoch_state)
+            val_rmse = _rmse(model, val_loader, device)
+            model.load_state_dict(trained_state)
         improved = val_rmse < best_rmse
         if improved:
             best_rmse, epochs_without_gain = val_rmse, 0
-            best_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
+            if epoch_state is None:
+                epoch_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
+            best_state = epoch_state
             if checkpoint_path is not None:
                 Path(checkpoint_path).parent.mkdir(parents=True, exist_ok=True)
                 torch.save(best_state, checkpoint_path)
@@ -213,12 +282,14 @@ def train_model(
                 "train_loss": total / count,
                 "aux_loss": auxiliary_total / count,
                 "val_rmse": val_rmse,
+                **extra,
                 "seconds": time.perf_counter() - start,
                 "best": improved,
             }
         )
+        raw = f" (raw {extra['val_rmse_raw']:7.2f})" if extra else ""
         print(
-            f"epoch {epoch:3d}  train loss {total / count:.4f}  val RMSE {val_rmse:7.2f}"
+            f"epoch {epoch:3d}  train loss {total / count:.4f}  val RMSE {val_rmse:7.2f}{raw}"
             f"  ({history[-1]['seconds']:.0f} s){'  *' if improved else ''}",
             flush=True,
         )

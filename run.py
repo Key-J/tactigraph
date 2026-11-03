@@ -16,6 +16,7 @@ Examples::
     uv run python run.py --model gnn --graph g1 --ablation norule --seed 0   # H1: no rule edges
     uv run python run.py --model gnn --graph g2 --branches random --seed 0   # G2, Random branches
     uv run python run.py --model b3-scratch --seed 0
+    uv run python run.py --model gnn --graph g1 --ema --seed 0               # keep an average of the weights
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
 reuse them), then writes the split sizes and rating histograms to
@@ -46,6 +47,7 @@ from tactigraph.evaluate import (
     breakdown_table,
     plot_band_rmse,
     plot_predicted_vs_true,
+    score_ensembles,
     score_run,
     summarize_runs,
     write_predictions,
@@ -67,6 +69,9 @@ ARCH_VARIANTS = {
     "gatv2": {"conv": "gatv2"},
     "jk": {"jumping_knowledge": True},
 }
+# Decay of the weight average that --ema keeps (tactigraph.train.WeightAverage):
+# about the last 1,000 optimizer steps, 1.3 epochs of the 100k sample at batch size 128.
+EMA_DECAY = 0.999
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
@@ -163,6 +168,14 @@ def parse_args(argv=None) -> argparse.Namespace:
             "and save the best (results/tuning/)"
         ),
     )
+    parser.add_argument(
+        "--ema",
+        action="store_true",
+        help=(
+            "with --model gnn, b3 or b3-scratch: validate, early-stop and predict with an exponential "
+            f"moving average of the weights (decay {EMA_DECAY}); runs are named e.g. g1-ema_seed0"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
         "--workers",
@@ -176,6 +189,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     if not standalone and args.model is None:
         parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
+    if args.ema and (args.model not in ("gnn", "b3", "b3-scratch") or args.tune):
+        parser.error("--ema applies to training runs of --model gnn, b3 or b3-scratch (not to b1, b2 or --tune)")
     return args
 
 
@@ -190,7 +205,8 @@ def get_run_name(args: argparse.Namespace) -> str:
         ablation, architecture variant or non-default G2 branch policy added
         when there is one (``g1-norule_seed0``, ``g1-aggrmean_seed0``,
         ``g2-random_seed0``), otherwise ``"<model>_seed<seed>"`` (e.g.
-        ``b2_seed0``).
+        ``b2_seed0``). ``--ema`` adds ``-ema`` (``g1-ema_seed0``,
+        ``b3-ema_seed0``).
     """
     if args.model == "gnn":
         prefix = args.graph
@@ -202,6 +218,8 @@ def get_run_name(args: argparse.Namespace) -> str:
             prefix += f"-{args.arch}"
     else:
         prefix = args.model
+    if args.ema:
+        prefix += "-ema"
     return f"{prefix}_seed{args.seed}"
 
 
@@ -270,6 +288,7 @@ GNN_SETTINGS = {
     "relation_aggr": "sum",
     "conv": "transformer",
     "jumping_knowledge": False,
+    "ema_decay": None,  # --ema sets EMA_DECAY
 }
 # The GNN search (run.py --model gnn --tune): tuned on G1, and the winner is
 # reused for every GNN variant (decided 2026-11-01). The grid leans towards
@@ -505,6 +524,7 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
         max_epochs=settings["max_epochs"],
         patience=settings["patience"],
         schedule=settings["schedule"],
+        ema_decay=settings["ema_decay"],
         checkpoint_path=checkpoint_path,
     )
     return model, history, val_loader
@@ -532,6 +552,9 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     if args.arch:  # one architecture change on top of the (tuned) settings
         settings = {**settings, **ARCH_VARIANTS[args.arch]}
         source += f" + --arch {args.arch}"
+    if args.ema:
+        settings = {**settings, "ema_decay": EMA_DECAY}
+        source += " + --ema"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
     train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers, args.ablation, args.branches)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
@@ -619,6 +642,7 @@ B3_SETTINGS = {
     "max_epochs": 30,
     "patience": 5,
     "schedule": "none",
+    "ema_decay": None,  # --ema sets EMA_DECAY
 }
 # B3's search (run.py --model b3|b3-scratch --tune): the same budget as the GNN
 # (TUNING_BUDGET configurations, search seed 0), drawn for each variant. On a
@@ -693,6 +717,7 @@ def train_b3(settings: dict, model_name: str, train, val, seed: int, checkpoint_
         max_epochs=settings["max_epochs"],
         patience=settings["patience"],
         schedule=settings["schedule"],
+        ema_decay=settings["ema_decay"],
         checkpoint_path=checkpoint_path,
     )
     return model, history, val_loader
@@ -718,6 +743,9 @@ def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     from tactigraph.train import predict
 
     settings, source = b3_settings(args.model)
+    if args.ema:
+        settings = {**settings, "ema_decay": EMA_DECAY}
+        source += " + --ema"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
     train, val = load_samples(args.workers)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
@@ -788,9 +816,11 @@ def tune_b3(args: argparse.Namespace) -> None:
 def evaluate_all(workers: int) -> pd.DataFrame:
     """Score every prediction file in ``results/preds/`` on the validation subsample.
 
-    Writes three tables under ``results/``: ``metrics_val.csv`` (one row per
+    Writes four tables under ``results/``: ``metrics_val.csv`` (one row per
     run), ``metrics_val_summary.csv`` (mean and s.d. over the seeds of each
-    model) and ``metrics_val_bands.csv`` (RMSE by rating band, per run).
+    model), ``metrics_val_ensembles.csv`` (each model with two or more seeds,
+    its seeds' predictions averaged per puzzle) and ``metrics_val_bands.csv``
+    (RMSE by rating band, per run).
 
     Args:
         workers: Processes to use if the split table has to be built.
@@ -800,7 +830,8 @@ def evaluate_all(workers: int) -> pd.DataFrame:
     """
     _, val = load_samples(workers)
     rows, bands = {}, []
-    for path in sorted(PREDS_DIR.glob("*.csv")):
+    paths = sorted(PREDS_DIR.glob("*.csv"))
+    for path in paths:
         metrics, by_band = score_run(path, val)
         rows[path.stem] = metrics
         bands.append(by_band.reset_index(names="band").assign(run=path.stem))
@@ -810,10 +841,15 @@ def evaluate_all(workers: int) -> pd.DataFrame:
     summary = summarize_runs(metrics)
     metrics.round(2).to_csv(RESULTS_DIR / "metrics_val.csv")
     summary.round(2).to_csv(RESULTS_DIR / "metrics_val_summary.csv")
+    ensembles = score_ensembles(paths, val)
+    ensembles.round(2).to_csv(RESULTS_DIR / "metrics_val_ensembles.csv")
     pd.concat(bands)[["run", "band", "n", "rmse", "mae", "bias"]].round(1).to_csv(
         RESULTS_DIR / "metrics_val_bands.csv", index=False
     )
     print(summary.round(1).to_string())
+    if not ensembles.empty:
+        print("\nseed ensembles (predictions averaged per puzzle):")
+        print(ensembles.round(1).to_string())
     print(f"metric tables -> {RESULTS_DIR}")
     return summary
 

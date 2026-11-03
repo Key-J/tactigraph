@@ -120,3 +120,22 @@ def test_breakdown_table_groups_and_averages_seeds(tmp_path):
     assert by_length.loc["1", "n"] == 2 and by_length.loc["3", "n"] == 1
     by_theme = breakdown_table(puzzles, paths, "themes")
     assert by_theme.loc["short", "n"] == 2 and by_theme.index[0] == "short"  # largest first
+
+
+def test_seed_ensembles_average_predictions_per_puzzle(tmp_path):
+    """score_ensembles averages each model's seeds per puzzle; single-seed models are left out."""
+    from tactigraph.evaluate import ensemble_predictions, score_ensembles
+
+    puzzles = pd.DataFrame({"PuzzleId": ["a", "b"], "Rating": [1000.0, 2000.0]})
+    write_predictions(["a", "b"], [1100.0, 1900.0], tmp_path / "m_seed0.csv")  # errors +100, -100
+    write_predictions(["b", "a"], [2100.0, 900.0], tmp_path / "m_seed1.csv")  # errors -100, +100, other order
+    write_predictions(["a", "b"], [1500.0, 1500.0], tmp_path / "solo_seed0.csv")
+    paths = sorted(tmp_path.glob("*.csv"))
+    averaged = ensemble_predictions(paths[:2])
+    assert list(averaged["puzzle_id"]) == ["a", "b"] and averaged["y_pred"].tolist() == [1000.0, 2000.0]
+    table = score_ensembles(paths, puzzles)
+    assert list(table.index) == ["m"] and table.loc["m", "seeds"] == 2
+    assert table.loc["m", "rmse"] == pytest.approx(0.0)  # the seeds' errors cancel
+    write_predictions(["a"], [1000.0], tmp_path / "x_seed0.csv")
+    with pytest.raises(ValueError, match="same puzzles"):
+        ensemble_predictions([paths[0], tmp_path / "x_seed0.csv"])

@@ -22,7 +22,9 @@ writes the tables under ``results/``.
 Metrics: RMSE (primary), MAE, Spearman's rho, the mean error (bias), and the
 RMSE by 400-point rating band. Runs of one model that differ only in their
 seed (``g1_seed0``, ``g1_seed1``, ...) are summarized as mean and standard
-deviation by ``summarize_runs``. ``label_noise_diagnostics`` gives the
+deviation by ``summarize_runs``; ``score_ensembles`` also scores each such
+model's seed ensemble (its runs' predictions averaged per puzzle), reported
+as a separate row. ``label_noise_diagnostics`` gives the
 label-uncertainty numbers reported next to the results.
 
 Error analysis (``run.py --analyze``): ``breakdown_table`` compares the
@@ -259,6 +261,56 @@ def summarize_runs(metrics: pd.DataFrame) -> pd.DataFrame:
     summary.columns = [f"{metric}_{'sd' if stat == 'std' else stat}" for metric, stat in summary.columns]
     summary.insert(0, "seeds", grouped.size())
     return summary
+
+
+def ensemble_predictions(paths) -> pd.DataFrame:
+    """Average several runs' predictions per puzzle (a seed ensemble).
+
+    Args:
+        paths: Prediction CSVs of the runs to average (at least one).
+
+    Returns:
+        Table with columns ``puzzle_id`` and ``y_pred`` (the mean over the
+        runs), in the order of the first file.
+
+    Raises:
+        ValueError: If the files do not predict exactly the same puzzles.
+    """
+    frames = [read_predictions(path).set_index("puzzle_id")["y_pred"] for path in paths]
+    if not frames:
+        raise ValueError("no prediction files to average")
+    for path, frame in zip(paths[1:], frames[1:]):
+        if set(frame.index) != set(frames[0].index):
+            raise ValueError(f"{path} does not predict the same puzzles as {paths[0]}")
+    mean = pd.concat([frame.reindex(frames[0].index) for frame in frames], axis=1).mean(axis=1)
+    return pd.DataFrame({"puzzle_id": mean.index, "y_pred": mean.to_numpy()})
+
+
+def score_ensembles(paths, puzzles: pd.DataFrame) -> pd.DataFrame:
+    """Score the seed ensemble of every model that has at least two seeds.
+
+    Ensembling is reported next to the per-seed mean, never instead of it: the
+    ensemble uses several trained models, so it is a different (larger)
+    predictor.
+
+    Args:
+        paths: Prediction CSVs, one per run (e.g. every file in
+            ``results/preds/``).
+        puzzles: The evaluation set (columns ``PuzzleId`` and ``Rating``).
+
+    Returns:
+        One row per model (run name without the seed) with ``seeds`` and the
+        ensemble's ``compute_metrics`` columns; empty if no model has two seeds.
+    """
+    families = {}
+    for path in sorted(Path(p) for p in paths):
+        families.setdefault(run_family(path.stem), []).append(path)
+    rows = {}
+    for family, members in families.items():
+        if len(members) >= 2:
+            y_true, y_pred = align_predictions(ensemble_predictions(members), puzzles)
+            rows[family] = {"seeds": len(members), **compute_metrics(y_true, y_pred)}
+    return pd.DataFrame.from_dict(rows, orient="index").rename_axis("model")
 
 
 def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:

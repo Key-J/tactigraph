@@ -2,9 +2,12 @@
 
 Both searches (B2's LightGBM and the GNN's) draw their configurations with
 ``sample_configurations``, and the GNN search records each trial as soon as it
-finishes so that an interrupted search can resume. Run with ``uv run pytest``.
+finishes so that an interrupted search can resume. The training-loop options
+the searches choose between (the cosine schedule, the weight average) are
+tested here too. Run with ``uv run pytest``.
 """
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -14,7 +17,9 @@ from tactigraph.graphs import make_dummy_graph
 from tactigraph.model import TactiGraphGNN
 from tactigraph.train import (
     append_trial,
+    WeightAverage,
     finished_trials,
+    predict,
     sample_configurations,
     set_seed,
     train_model,
@@ -82,3 +87,48 @@ def test_cosine_schedule_lowers_the_learning_rate():
     assert list(history["lr"]) == sorted(history["lr"], reverse=True)
     assert history["lr"].iloc[0] == pytest.approx(1e-3)
     assert history["lr"].iloc[-1] < 1e-3
+
+
+def test_weight_average_follows_the_ema_formula():
+    """WeightAverage applies average <- d_t * average + (1 - d_t) * value, with the warm-up decay."""
+    model = torch.nn.Linear(2, 1)
+    with torch.no_grad():
+        model.weight.fill_(0.0)
+    average = WeightAverage(model, decay=0.9)
+    expected = torch.zeros_like(model.weight)
+    for step in range(1, 30):
+        with torch.no_grad():
+            model.weight.fill_(float(step))
+        average.update(model)
+        decay = min(0.9, (1 + step) / (10 + step))
+        expected = decay * expected + (1 - decay) * float(step)
+    assert torch.allclose(average.state_dict()["weight"], expected)
+    with pytest.raises(ValueError):
+        WeightAverage(model, decay=1.0)
+
+
+def test_training_with_ema_returns_the_averaged_weights(tmp_path):
+    """With ema_decay, validation, checkpoint and returned model use the averaged weights."""
+    set_seed(0)
+    graphs = [make_dummy_graph("g1", seed=i) for i in range(32)]
+    ratings = torch.cat([g.y for g in graphs])
+    model = TactiGraphGNN(hidden=16, num_layers=1, heads=4, dropout=0.0, target_mean=float(ratings.mean()),
+                          target_sd=float(ratings.std()))
+    history = train_model(
+        model,
+        DataLoader(graphs, batch_size=8, shuffle=True),
+        DataLoader(graphs, batch_size=32),
+        target_sd=float(ratings.std()),
+        max_epochs=6,
+        patience=6,
+        ema_decay=0.9,
+        checkpoint_path=tmp_path / "best.pt",
+        device="cpu",
+    )
+    assert "val_rmse_raw" in history and history["val_rmse_raw"].notna().all()
+    assert not np.allclose(history["val_rmse"], history["val_rmse_raw"])  # two different sets of weights
+    preds = predict(model, DataLoader(graphs, batch_size=32), device="cpu")
+    rmse = float(((torch.tensor(preds["y_pred"].to_numpy()) - ratings) ** 2).mean().sqrt())
+    assert abs(rmse - history["val_rmse"].min()) < 1e-3  # the model holds the best averaged weights
+    saved = torch.load(tmp_path / "best.pt", map_location="cpu")
+    assert all(torch.equal(saved[name], value) for name, value in model.state_dict().items())

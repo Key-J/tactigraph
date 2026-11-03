@@ -82,7 +82,7 @@ order (rows fill in as the project progresses):
 | 3. Baselines B1, B2 | `uv run python run.py --model b1`; `--model b2 --tune`, then `--model b2 --seed 0` (1, 2) | `results/preds/b1_seed0.csv`, `results/preds/b2_seed0.csv`, ...; `results/tuning/b2_search.csv`, `b2_best.json` | works: B1 seconds; B2 features about 1.5 min the first time (12 processes), search about 2 min, each seed under 1 min |
 | 4. GNN | `uv run python run.py --model gnn --tune` (search on G1), then `uv run python run.py --model gnn --graph g1 --seed 0` (likewise `g0`, seeds 1 and 2; G2: `--graph g2 --branches forcing`, likewise `random`) | `results/tuning/gnn_search.csv`, `results/tuning/gnn_best.json`; `results/preds/g1_seed0.csv`, `results/logs/g1_seed0.csv`, `checkpoints/g1_seed0/` | works: with the tuned settings 12–20 min per run on an RTX 5070 Ti laptop GPU (about 70 s per epoch, early stopping after 10–20 epochs); the search (20 trials) took 4.9 GPU-hours; a G2 run takes about 4.3 min per epoch and 80–100 min in all, holding about 7 GB of graphs in RAM |
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv`, `results/logs/b3_seed0.csv`, `checkpoints/b3_seed0/` | implemented and tested; the first run downloads Maia-2's 280 MB weights into `cache/maia2/`; about 140 s per epoch on an RTX 5070 Ti laptop GPU, about 25 min per run with early stopping |
-| 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
+| 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_ensembles.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 | 7. Graph-construction figures | `uv run python run.py --figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | works: seconds; drawn from the graph builder's output for the example puzzle (Fig. 1) |
 
 Hardware, run times and the exact list of runs behind each table will be added
@@ -176,6 +176,16 @@ so far: `b1`, `b2` and `gnn`.
   random legal moves); runs are named `g2_seed0` and `g2-random_seed0`. G2
   graphs are about 3.5 times larger than G1's, so their caches are built and
   stored in compact parts.
+- **Weight averaging** (`--ema`, with `gnn`, `b3` or `b3-scratch`): keeps an
+  exponential moving average of the weights (decay 0.999, about the last
+  1.3 epochs) and validates, early-stops and predicts with it, which smooths
+  the epoch-to-epoch noise of the validation RMSE. The log records both
+  RMSEs per epoch (`val_rmse` averaged, `val_rmse_raw` trained). Runs are
+  named e.g. `g1-ema_seed0`.
+- **Seed ensembles**: `--evaluate` also averages the predictions of every
+  model's seeds per puzzle and scores that as one predictor
+  (`results/metrics_val_ensembles.csv`). It is a separate row, never a
+  replacement for the per-seed mean ± s.d.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
   many pieces each piece attacks or defends); `nomob` zeroes the mobility

@@ -34,6 +34,32 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-02: weight averaging (`--ema`) and seed ensembles (branch `ema-ensemble`)
+
+- **Why.** Validation RMSE moves by ±4–5 between epochs (G2 Forcing), and
+  every GNN configuration peaks within 3–13 epochs, so early stopping picks
+  a noisy best epoch. Two cheap ways to get a steadier predictor:
+  - `--ema` (`gnn`, `b3`, `b3-scratch`): `train_model(..., ema_decay=0.999)`
+    keeps an exponential moving average of the weights (`WeightAverage` in
+    `tactigraph/train.py`). Validation, early stopping, the checkpoint and the
+    predictions use the average; the trained weights' RMSE is logged next to
+    it (`val_rmse_raw`), so one run shows both. Runs are named
+    `g1-ema_seed0` etc., and default runs are unchanged.
+  - `--evaluate` now also scores each model's **seed ensemble** (its seeds'
+    predictions averaged per puzzle) in `results/metrics_val_ensembles.csv`.
+    The existing files already give it for B2, G0, G1 and H1. It is a
+    separate row: an ensemble of three models is a bigger predictor than
+    one, so the main tables keep the per-seed mean ± s.d.
+- **Tests:** the EMA update matches its formula; a run with `ema_decay`
+  returns, checkpoints and scores the averaged weights; ensembles average per
+  puzzle regardless of row order and reject files with different puzzles.
+- **Partial run (laptop CPU, ~17 min/epoch, stopped being tracked at epoch 9):**
+  `g1-ema_seed0` best val RMSE 252.4 (epoch 9) vs 255.1 for the same run's raw
+  weights and 254.7 ± 1.5 for G1. The raw weights swing between epochs
+  (263 at epoch 7, 278 at epoch 9); the average improved every epoch.
+- **Still to run (GPU):** `g1-ema` seeds 0–2 to completion; then the two best
+  models, G2 Forcing (238.5) and B3 (233.4), with `--ema`.
+
 ### 2026-11-02: graph-construction figures, drawn from the builder
 
 - `uv run python run.py --figures` writes three figures to `results/figures/`
