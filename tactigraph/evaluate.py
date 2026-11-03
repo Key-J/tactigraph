@@ -511,14 +511,17 @@ def _style(ax) -> None:
     ax.tick_params(colors=_MUTED, length=0)
 
 
-def plot_band_rmse(band_table: pd.DataFrame, models: list, path=None):
+def plot_band_rmse(band_table: pd.DataFrame, models: list, path=None, labels=None):
     """Grouped bars: each model's RMSE in each 400-point rating band.
 
     Args:
         band_table: ``breakdown_table(..., by="band")``.
         models: Model names to draw, in legend order (at most 4, e.g.
-            ``["b1", "b2", "g0", "g1"]``); each keeps its color.
+            ``["b2", "g1-aggrmax-ema"]``); the i-th model gets the i-th color.
         path: Where to save the PNG; ``None`` does not save.
+        labels: Optional ``model -> legend label`` (e.g.
+            ``{"g1-aggrmax-ema": "G1"}``); unlisted models show their name in
+            capitals.
 
     Returns:
         The matplotlib ``Figure``.
@@ -528,7 +531,7 @@ def plot_band_rmse(band_table: pd.DataFrame, models: list, path=None):
     x = np.arange(len(band_table))
     for i, (model, color) in enumerate(zip(models, SERIES_COLORS)):
         ax.bar(x + (i - (len(models) - 1) / 2) * width, band_table[f"rmse_{model}"], width * 0.92,
-               color=color, label=model.upper())
+               color=color, label=(labels or {}).get(model, model.upper()))
     ax.set_xticks(x, [f"{band}\n{n:,} puzzles" for band, n in zip(band_table.index, band_table["n"])])
     ax.set_ylabel("RMSE (rating points)", color=_MUTED)
     ax.set_title("Validation RMSE by rating band", loc="left", color=_INK, fontsize=11)

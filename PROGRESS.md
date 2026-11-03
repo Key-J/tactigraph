@@ -34,6 +34,25 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-03: milestone report updated with all 21 runs; the band figure follows it
+
+- **Report (Overleaf):** the tables, the band figure, the abstract and the
+  results text now come from the 21 milestone runs (max + EMA). Every claim
+  was also checked against `results/` and the code. The report still needs a
+  decision on code access for the course staff (the repo is private).
+- **`run.py --analyze`:** the band figure (`results/analysis/val_band_rmse.png`)
+  now draws the report's four models, B2, G1, G2 Forcing and fine-tuned B3,
+  from their milestone runs (`BAND_FIGURE_MODELS` in `run.py`). Before, it
+  drew the first sum / no-EMA runs of B1, B2, G0 and G1.
+  `evaluate.plot_band_rmse` takes legend labels for this. Rerunning
+  `--analyze` changed only the figure; the analysis tables came out
+  byte-identical.
+- **Duplicate counts in the `data.py` docstring:** with the solver-view
+  (mirrored) key of the frozen splits, 59,629 puzzles in 21,229 sets
+  (largest 106) share a position and solution. The old 47,134 in 17,594 sets
+  counted exact copies only.
+- Tests: a new one for the legend labels; the whole suite passes (71 tests).
+
 ### 2026-11-03: G0, G1, H1 and B3 milestone runs done (all 21 runs are in)
 
 **Xinyu's part of the milestone rerun**, 3 seeds each: G0, G1 and H1 with

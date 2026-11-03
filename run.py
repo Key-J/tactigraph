@@ -76,6 +76,16 @@ ARCH_VARIANTS = {
 # Decay of the weight average that --ema keeps (tactigraph.train.WeightAverage):
 # about the last 1,000 optimizer steps, 1.3 epochs of the 100k sample at batch size 128.
 EMA_DECAY = 0.999
+
+# Models in the band figure of --analyze (val_band_rmse.png), with their legend
+# labels: the milestone runs (relations combined by max, weight averaging),
+# the same four models as the figure in the milestone report.
+BAND_FIGURE_MODELS = {
+    "b2": "B2",
+    "g1-aggrmax-ema": "G1",
+    "g2-aggrmax-ema": "G2",
+    "b3-ema": "B3",
+}
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
@@ -907,7 +917,8 @@ def analyze_validation(workers: int) -> None:
     * ``val_by_band.csv``, ``val_by_solution_plies.csv``, ``val_by_solver.csv``
       and ``val_by_themes.csv`` (themes with at least 200 puzzles): the number
       of puzzles and each model's RMSE and bias per group;
-    * ``val_band_rmse.png`` (RMSE by rating band, per model) and
+    * ``val_band_rmse.png`` (RMSE by rating band for the models in
+      ``BAND_FIGURE_MODELS``, as in the milestone report) and
       ``val_pred_vs_true.png`` (predicted against true rating for B2 and G1,
       seed 0).
 
@@ -940,8 +951,8 @@ def analyze_validation(workers: int) -> None:
         recorded = pd.read_csv(path, index_col=0) if path.exists() else None
         tables[by] = keep_unscored_columns(recorded, breakdown_table(val, paths, by, min_count))
         tables[by].round(1).to_csv(path, index_label=by)
-    models = [m for m in ("b1", "b2", "g0", "g1") if f"rmse_{m}" in tables["band"].columns]
-    plot_band_rmse(tables["band"], models, ANALYSIS_DIR / "val_band_rmse.png")
+    models = [m for m in BAND_FIGURE_MODELS if f"rmse_{m}" in tables["band"].columns]
+    plot_band_rmse(tables["band"], models, ANALYSIS_DIR / "val_band_rmse.png", labels=BAND_FIGURE_MODELS)
     seed0 = {m: PREDS_DIR / f"{m}_seed0.csv" for m in ("b2", "g1") if (PREDS_DIR / f"{m}_seed0.csv").exists()}
     if len(seed0) == 2:
         plot_predicted_vs_true(val, seed0, ANALYSIS_DIR / "val_pred_vs_true.png")

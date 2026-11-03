@@ -41,9 +41,11 @@ Two design choices make the splits safe to revise:
   threshold later cannot move a puzzle from train to test.
 * **Duplicate puzzles are kept together.** In this snapshot every puzzle comes
   from a different game, so splitting by game ID alone guarantees nothing. The
-  real risk is the same puzzle arising in several games: 47,134 puzzles, in
-  17,594 sets, share the position after the setup move and the solution with
-  another puzzle (mostly endgames and opening positions). ``find_leak_groups``
+  real risk is the same puzzle arising in several games: 59,629 puzzles, in
+  21,229 sets (the largest has 106), share the position after the setup move
+  and the solution with another puzzle when compared from the solver's side
+  as below (mostly endgames and opening positions; exact copies alone are
+  47,134 puzzles in 17,594 sets). ``find_leak_groups``
   joins puzzles that share a game or that position-and-solution pair, and a
   whole group goes to one split.
 

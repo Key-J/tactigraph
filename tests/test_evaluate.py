@@ -12,6 +12,7 @@ from tactigraph.evaluate import (
     BAND_LABELS,
     align_predictions,
     compute_metrics,
+    plot_band_rmse,
     rating_band,
     read_predictions,
     rmse_by_band,
@@ -184,3 +185,14 @@ def test_models_with_seeds_on_another_machine_are_flagged():
     assert incomplete_models(["g1_seed0"], recorded) == {"g1": (1, 2)}
     assert incomplete_models(["g1_seed0", "g1_seed1"], recorded) == {}
     assert incomplete_models(["g2_seed0", "g2_seed1"], recorded) == {}  # new model, all seeds here
+
+
+def test_band_figure_uses_given_legend_labels():
+    """``labels`` renames models in the legend; unlisted models show their name in capitals."""
+    band = pd.DataFrame(
+        {"n": [10, 20], "rmse_b2": [300.0, 250.0], "rmse_g1-aggrmax-ema": [280.0, 240.0]},
+        index=pd.Index(["400-800", "800-1200"], name="band"),
+    )
+    fig = plot_band_rmse(band, ["b2", "g1-aggrmax-ema"], labels={"g1-aggrmax-ema": "G1"})
+    legend = [text.get_text() for text in fig.axes[0].get_legend().get_texts()]
+    assert legend == ["B2", "G1"]
