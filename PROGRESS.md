@@ -34,6 +34,47 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-02: architecture exploration results (G1 variants)
+
+- **Validation results** (30k subsample; each variant changes one thing in
+  the tuned G1 model and keeps its settings; `results/metrics_val_summary.csv`):
+
+  | model | runs | RMSE | MAE | parameters |
+  |---|---|---|---|---|
+  | G1 (relations summed) | 3 seeds | 254.7 ± 1.5 | 200.8 | 4,214,401 |
+  | **`aggrmax`** (relations combined by max) | 3 seeds | **250.2 ± 1.8** | **196.8** | 4,214,401 |
+  | `gatv2` (GATv2 attention per relation) | 1 | 253.4 | 199.6 | 3,114,241 |
+  | `jk` (jumping knowledge) | 1 | 257.2 | 201.8 | 4,362,049 |
+
+- **`aggrmax` is a real, modest improvement:** 4.5 points better.
+  - Every one of its seeds (251.9, 250.4, 248.3) beats every G1 seed (253.0
+    to 255.9).
+  - With seeds averaged, it is better in every rating band and on 43 of 44
+    themes with at least 200 puzzles; bishop endgames are the exception.
+  - It costs no extra parameters or time.
+  - Letting the strongest relation win, rather than adding all ten up, suits
+    this task. Whether it becomes the main model is a team decision
+    (`team_decisions.md`, M7).
+- **`gatv2` ties with G1** using 26% fewer parameters, but its validation
+  curve is noisier, and each epoch is only about 10% faster.
+- **`jk` is worse overall** (one seed). It is better at the extreme bands
+  but worse in the middle, and it trained slowly with a noisy curve.
+- **`aggrmean` was skipped:** every graph carries all 10 relations, so the
+  mean is the sum divided by 10, a near no-op.
+- **Seed ensembles** (`results/metrics_val_ensembles.csv`, new with the EMA
+  merge): averaging the three seeds' predictions per puzzle gives G1 245.1,
+  `aggrmax` 243.1, H1 249.4, G0 360.3 and B2 280.6. The GNN seeds disagree
+  enough that averaging three gains about 10 points; B2's seeds barely
+  differ. Ensembles are reported next to the per-seed mean, never instead of
+  it.
+- **Incidents on the laptop GPU:**
+  - The first `aggrmax` run was lost to a blue screen at 13:07 (an NVIDIA
+    driver timeout, bug check 0x116) while the laptop was locked.
+  - Seed 2's first attempt died with a CUDA error while tests were using the
+    GPU at the same time.
+  - Both were rerun. Rules from now on: no other GPU jobs during training,
+    and don't lock the laptop while a run is going.
+
 ### 2026-11-02: architecture exploration running (G1, seed 0)
 
 - **Running now** on the laptop GPU, one after another, about 15–20 min each.
