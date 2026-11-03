@@ -22,8 +22,8 @@ After the milestone:
 - [x] H1, G1 without rule edges (3 seeds, 2026-11-02)
 - [x] Error analysis on validation: bands, solution length, themes, solver
   color (2026-11-02)
-- [ ] B3, Maia-2 + GRU, fine-tuned and from scratch: first runs done
-  (2026-11-02); tuning and seeds 1–2 to do
+- [ ] B3, Maia-2 + GRU, fine-tuned and from scratch: 3 seeds each with EMA
+  (2026-11-03); tuning to do
 - [x] G2 branches and H2, Forcing vs. Random: 3 seeds each with max + EMA
   (2026-11-03)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
@@ -33,6 +33,33 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-03: G0, G1, H1 and B3 milestone runs done (all 21 runs are in)
+
+**Xinyu's part of the milestone rerun**, 3 seeds each: G0, G1 and H1 with
+`--arch aggrmax --ema`, B3 and B3 from scratch with `--ema` (code at
+`ba28190`). Validation RMSE on the 30k subsample, scored with `evaluate.py`:
+
+| model | seed 0 | seed 1 | seed 2 | mean ± s.d. | 3-seed ensemble | bias |
+|---|---|---|---|---|---|---|
+| B3 fine-tuned (`b3-ema`) | 227.0 | 227.6 | 227.9 | **227.5 ± 0.5** | 225.1 | −47.5 ± 2.3 |
+| G1 (`g1-aggrmax-ema`) | 247.1 | 245.5 | 245.4 | **246.0 ± 1.0** | 241.1 | −8.3 ± 4.4 |
+| H1 (`g1-norule-aggrmax-ema`) | 250.4 | 250.1 | 249.7 | **250.1 ± 0.3** | 245.5 | −6.5 ± 4.6 |
+| B3 from scratch (`b3-scratch-ema`) | 314.2 | 314.2 | 314.6 | **314.3 ± 0.2** | 309.7 | −48.1 ± 3.3 |
+| G0 (`g0-aggrmax-ema`) | 360.8 | 361.1 | 361.1 | **361.0 ± 0.2** | 358.3 | +2.0 ± 3.3 |
+
+- **Max + EMA helps G1 by 8.7 points** over the sum without EMA (254.7 ± 1.5),
+  and EMA alone by 4.2 over `g1-aggrmax` (250.2 ± 1.8).
+- **B3 fine-tuned is still the best model:** 5.0 points better than G2 Forcing
+  (232.5 ± 0.8), and 2.1 between their ensembles (225.1 and 227.2).
+- **H1 now costs G1 4.1 points,** against 2.3 in the first sum / no-EMA runs,
+  and the gap is well beyond the seed spread.
+- **Bias, following up the G2 note:** EMA doesn't push every model low. G1 went
+  from −1.5 to −8.3 and B3 from scratch from −1.7 (one seed) to −48.1, but G0
+  stays near zero, and B3 fine-tuned was already at −44.8 without EMA (one
+  seed). B3's two models predict about 48 low, the largest bias in the table.
+- Scored into the shared tables on Xinyu's machine; `val_band_rmse.png` is
+  unchanged, since it only draws B1, B2, G0 and G1 from their first runs.
 
 ### 2026-11-03: `--evaluate` and `--analyze` update the shared tables instead of rewriting them
 
