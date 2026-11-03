@@ -34,6 +34,49 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-02: milestone rerun with max aggregation + EMA — who runs what
+
+**Decision (team, 2026-11-02):** the milestone's numbers come from one
+training setup for every model: relations combined by max (`--arch aggrmax`)
+and an average of the weights (`--ema`, decay 0.999). Hyperparameters are
+G1's tuned settings for the GNNs and the first-run settings for B3, not
+retuned. B1 and B2 are unchanged. The earlier sum / no-EMA numbers stay as
+the architecture and training-method comparison. Checked: the two options
+combine correctly (a 2-epoch test through `run.py`; the averaged weights
+beat the raw ones each epoch).
+
+**The 21 runs, 3 seeds each, split completely between the two of us:**
+
+| model | command: `uv run python run.py` + … + `--seed 0` / `1` / `2` | run names | who |
+|---|---|---|---|
+| G0 | `--model gnn --graph g0 --arch aggrmax --ema` | `g0-aggrmax-ema_seed*` | Xinyu |
+| G1 | `--model gnn --graph g1 --arch aggrmax --ema` | `g1-aggrmax-ema_seed*` | Xinyu |
+| H1 | `--model gnn --graph g1 --ablation norule --arch aggrmax --ema` | `g1-norule-aggrmax-ema_seed*` | Xinyu |
+| B3 fine-tuned | `--model b3 --ema` | `b3-ema_seed*` | Xinyu |
+| B3 from scratch | `--model b3-scratch --ema` | `b3-scratch-ema_seed*` | Xinyu |
+| G2 Forcing | `--model gnn --graph g2 --branches forcing --arch aggrmax --ema` | `g2-aggrmax-ema_seed*` | Jackie |
+| G2 Random | `--model gnn --graph g2 --branches random --arch aggrmax --ema` | `g2-random-aggrmax-ema_seed*` | Jackie |
+
+**How to run**
+- Run one model at a time, all three seeds, so each model is complete
+  before the next starts.
+- Each graph cache builds on its model's first run, in a few minutes. B3
+  downloads Maia-2's weights on its first run (280 MB).
+- The code needs Linux (WSL2 works): the graph caches are built with
+  `fork`.
+
+**Rules**
+- Run from the latest `main` (code unchanged since `3351a8f`), and give the
+  commit hash in the results commit message.
+- After each finished run, commit and push `results/preds/<run>.csv` and
+  `results/logs/<run>.csv` to `main` (`git pull --rebase` first). These are
+  new files only, so pushes never conflict.
+- Every model's seeds stay on one machine, and we don't report run times
+  measured on different machines.
+
+**After all 21 runs:** `run.py --evaluate` and `--analyze` on Jackie's
+machine, then the milestone report's tables are updated (due Tue Nov 10).
+
 ### 2026-11-02: architecture exploration results (G1 variants)
 
 - **Validation results** (30k subsample; each variant changes one thing in
