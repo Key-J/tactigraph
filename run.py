@@ -45,8 +45,12 @@ from tactigraph.data import (
 )
 from tactigraph.evaluate import (
     breakdown_table,
+    incomplete_models,
+    keep_unscored_columns,
+    keep_unscored_rows,
     plot_band_rmse,
     plot_predicted_vs_true,
+    run_family,
     score_ensembles,
     score_run,
     summarize_runs,
@@ -813,6 +817,12 @@ def tune_b3(args: argparse.Namespace) -> None:
     print(results.head(5).to_string(index=False))
 
 
+def _recorded_table(name: str):
+    """A result table under ``results/`` as last written, or ``None`` if there is none."""
+    path = RESULTS_DIR / name
+    return pd.read_csv(path) if path.exists() else None
+
+
 def evaluate_all(workers: int) -> pd.DataFrame:
     """Score every prediction file in ``results/preds/`` on the validation subsample.
 
@@ -822,30 +832,44 @@ def evaluate_all(workers: int) -> pd.DataFrame:
     its seeds' predictions averaged per puzzle) and ``metrics_val_bands.csv``
     (RMSE by rating band, per run).
 
+    The tables are shared through git but prediction files are not, so the
+    tables are updated, not rewritten: runs with a prediction file here are
+    (re)scored, and the recorded rows of runs scored on another machine are
+    kept (``evaluate.keep_unscored_rows``). The summary is recomputed from
+    all per-run rows, rounded as written, so it comes out the same on every
+    machine. A model with only some of its seeds here keeps its recorded
+    ensemble.
+
     Args:
         workers: Processes to use if the split table has to be built.
 
     Returns:
         The per-model summary table.
     """
+    paths = sorted(PREDS_DIR.glob("*.csv"))
+    if not paths:
+        raise SystemExit(f"no prediction files in {PREDS_DIR}")
     _, val = load_samples(workers)
     rows, bands = {}, []
-    paths = sorted(PREDS_DIR.glob("*.csv"))
     for path in paths:
         metrics, by_band = score_run(path, val)
         rows[path.stem] = metrics
         bands.append(by_band.reset_index(names="band").assign(run=path.stem))
-    if not rows:
-        raise SystemExit(f"no prediction files in {PREDS_DIR}")
-    metrics = pd.DataFrame.from_dict(rows, orient="index").rename_axis("run")
+    scored = pd.DataFrame.from_dict(rows, orient="index").rename_axis("run").reset_index().round(4)
+    metrics = keep_unscored_rows(_recorded_table("metrics_val.csv"), scored, "run").set_index("run")
+    partial = incomplete_models([path.stem for path in paths], metrics.index)
+    for model, (here, every) in partial.items():
+        print(f"note: only {here} of {model}'s {every} seeds have prediction files here; its recorded ensemble is kept")
     summary = summarize_runs(metrics)
-    metrics.round(2).to_csv(RESULTS_DIR / "metrics_val.csv")
+    ensembles = score_ensembles([path for path in paths if run_family(path.stem) not in partial], val)
+    ensembles = keep_unscored_rows(_recorded_table("metrics_val_ensembles.csv"), ensembles.reset_index(), "model")
+    ensembles = ensembles.set_index("model")
+    bands = pd.concat(bands)[["run", "band", "n", "rmse", "mae", "bias"]].round(1)
+    bands = keep_unscored_rows(_recorded_table("metrics_val_bands.csv"), bands, "run")
+    metrics.to_csv(RESULTS_DIR / "metrics_val.csv")
     summary.round(2).to_csv(RESULTS_DIR / "metrics_val_summary.csv")
-    ensembles = score_ensembles(paths, val)
     ensembles.round(2).to_csv(RESULTS_DIR / "metrics_val_ensembles.csv")
-    pd.concat(bands)[["run", "band", "n", "rmse", "mae", "bias"]].round(1).to_csv(
-        RESULTS_DIR / "metrics_val_bands.csv", index=False
-    )
+    bands.to_csv(RESULTS_DIR / "metrics_val_bands.csv", index=False)
     print(summary.round(1).to_string())
     if not ensembles.empty:
         print("\nseed ensembles (predictions averaged per puzzle):")
@@ -887,20 +911,42 @@ def analyze_validation(workers: int) -> None:
       ``val_pred_vs_true.png`` (predicted against true rating for B2 and G1,
       seed 0).
 
+    Like ``evaluate_all``, this updates the shared tables instead of
+    rewriting them: the columns of models with prediction files here are
+    recomputed, the recorded columns of other models are kept
+    (``evaluate.keep_unscored_columns``), and the band figure is drawn from
+    the merged table. A model with only some of its seeds here (judged
+    against ``metrics_val.csv``, so run ``--evaluate`` first) keeps its
+    recorded columns. The scatter figure needs B2's and G1's seed-0 files and
+    is otherwise left as it is.
+
     Args:
         workers: Processes to use if the split table has to be built.
     """
+    recorded = _recorded_table("metrics_val.csv")
+    partial = incomplete_models(
+        [path.stem for path in PREDS_DIR.glob("*.csv")], [] if recorded is None else recorded["run"]
+    )
+    paths = sorted(path for path in PREDS_DIR.glob("*.csv") if run_family(path.stem) not in partial)
+    for model, (here, every) in partial.items():
+        print(f"note: only {here} of {model}'s {every} seeds have prediction files here; its recorded columns are kept")
+    if not paths:
+        raise SystemExit(f"no model has all its prediction files in {PREDS_DIR}")
     _, val = load_samples(workers)
-    paths = sorted(PREDS_DIR.glob("*.csv"))
     ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
     tables = {}
     for by, min_count in (("band", 1), ("solution_plies", 1), ("solver", 1), ("themes", 200)):
-        tables[by] = breakdown_table(val, paths, by, min_count)
-        tables[by].round(1).to_csv(ANALYSIS_DIR / f"val_by_{by}.csv", index_label=by)
+        path = ANALYSIS_DIR / f"val_by_{by}.csv"
+        recorded = pd.read_csv(path, index_col=0) if path.exists() else None
+        tables[by] = keep_unscored_columns(recorded, breakdown_table(val, paths, by, min_count))
+        tables[by].round(1).to_csv(path, index_label=by)
     models = [m for m in ("b1", "b2", "g0", "g1") if f"rmse_{m}" in tables["band"].columns]
     plot_band_rmse(tables["band"], models, ANALYSIS_DIR / "val_band_rmse.png")
     seed0 = {m: PREDS_DIR / f"{m}_seed0.csv" for m in ("b2", "g1") if (PREDS_DIR / f"{m}_seed0.csv").exists()}
-    plot_predicted_vs_true(val, seed0, ANALYSIS_DIR / "val_pred_vs_true.png")
+    if len(seed0) == 2:
+        plot_predicted_vs_true(val, seed0, ANALYSIS_DIR / "val_pred_vs_true.png")
+    else:
+        print("val_pred_vs_true.png left as it is: it needs b2_seed0.csv and g1_seed0.csv here")
     print(tables["band"].round(1).to_string())
     print(f"analysis tables and figures -> {ANALYSIS_DIR}")
 

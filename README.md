@@ -138,7 +138,11 @@ uv run python run.py --evaluate
 
 scores every file in `results/preds/` with `tactigraph/evaluate.py` (RMSE,
 MAE, Spearman's rho, bias, RMSE by 400-point rating band) and averages runs
-that differ only in their seed. Models get wired into `run.py` as they land;
+that differ only in their seed. Prediction files are not committed, so each
+machine holds only its own runs: `--evaluate` and `--analyze` update the
+shared tables in `results/` in place, rescoring the runs whose files are
+present and keeping the recorded results of all others. Pull before scoring,
+then commit the updated tables. Models get wired into `run.py` as they land;
 so far: `b1`, `b2` and `gnn`.
 
 - **B2** first needs its settings: `uv run python run.py --model b2 --tune`

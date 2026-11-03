@@ -17,7 +17,10 @@ Typical use::
     print(metrics["rmse"], bands)
 
 ``run.py --evaluate`` scores every file in ``results/preds/`` this way and
-writes the tables under ``results/``.
+writes the tables under ``results/``. Prediction files are not committed, so
+each machine holds only its own runs; ``keep_unscored_rows`` and
+``keep_unscored_columns`` merge a machine's scores into the shared tables
+instead of rewriting them.
 
 Metrics: RMSE (primary), MAE, Spearman's rho, the mean error (bias), and the
 RMSE by 400-point rating band. Runs of one model that differ only in their
@@ -311,6 +314,83 @@ def score_ensembles(paths, puzzles: pd.DataFrame) -> pd.DataFrame:
             y_true, y_pred = align_predictions(ensemble_predictions(members), puzzles)
             rows[family] = {"seeds": len(members), **compute_metrics(y_true, y_pred)}
     return pd.DataFrame.from_dict(rows, orient="index").rename_axis("model")
+
+
+# Prediction files are not committed, so each machine holds only its own runs,
+# while the result tables in results/ are shared through git. The three helpers
+# below let a rescore update the tables in place: what can be scored here is
+# replaced, everything else recorded is kept. (To drop a run from the tables,
+# delete its rows, or delete the tables and rescore where every file exists.)
+
+
+def keep_unscored_rows(recorded, scored: pd.DataFrame, key: str) -> pd.DataFrame:
+    """Merge freshly scored rows into a recorded per-run (or per-model) table.
+
+    Rows of runs scored here replace their recorded rows; recorded rows of
+    runs whose prediction files are on another machine are kept.
+
+    Args:
+        recorded: The table as committed, with ``key`` as a column, or
+            ``None`` if there is none yet.
+        scored: The rows scored on this machine, with ``key`` as a column.
+        key: The column naming the run or model (``"run"`` or ``"model"``).
+
+    Returns:
+        The merged table, sorted by ``key``. The sort is stable, so the band
+        rows of one run keep their order.
+    """
+    if recorded is not None and not recorded.empty:
+        kept = recorded[~recorded[key].isin(scored[key])]
+        scored = pd.concat([kept, scored], ignore_index=True) if not scored.empty else kept
+    return scored.sort_values(key, kind="stable").reset_index(drop=True)
+
+
+def keep_unscored_columns(recorded, scored: pd.DataFrame) -> pd.DataFrame:
+    """Merge a fresh ``breakdown_table`` into the recorded one.
+
+    The wide counterpart of ``keep_unscored_rows``: the ``rmse_<model>`` and
+    ``bias_<model>`` columns of models analyzed here replace their recorded
+    columns; the recorded columns of every other model are kept, matched by
+    group.
+
+    Args:
+        recorded: The table as committed, indexed by group, or ``None``.
+        scored: ``breakdown_table`` of the prediction files on this machine.
+
+    Returns:
+        ``scored``'s groups and ``n``, then ``rmse_<model>`` and
+        ``bias_<model>`` for every model, models in alphabetical order.
+    """
+    merged = scored.copy()
+    if recorded is not None:
+        here = {column.split("_", 1)[1] for column in scored.columns if column != "n"}
+        # Match groups by their text: read back from CSV, solution lengths are integers.
+        by_group = recorded.set_axis(recorded.index.astype(str))
+        groups = scored.index.astype(str)
+        for column in recorded.columns:
+            if column != "n" and column.split("_", 1)[1] not in here:
+                merged[column] = by_group[column].reindex(groups).to_numpy()
+    models = sorted({column.split("_", 1)[1] for column in merged.columns if column != "n"})
+    return merged[["n"] + [f"{stat}_{model}" for model in models for stat in ("rmse", "bias")]]
+
+
+def incomplete_models(local_runs, recorded_runs) -> dict:
+    """Models with only some of their seeds' prediction files on this machine.
+
+    Their seed ensembles and error breakdowns can't be recomputed here, so
+    the recorded ones are kept. (The team runs all seeds of a model on one
+    machine, so this should stay empty.)
+
+    Args:
+        local_runs: Run names with a prediction file here (``g1_seed0``, ...).
+        recorded_runs: Run names already in the recorded tables.
+
+    Returns:
+        ``{model: (seeds here, seeds in all)}`` for each such model.
+    """
+    here = pd.Series([run_family(run) for run in local_runs]).value_counts()
+    every = pd.Series([run_family(run) for run in set(local_runs) | set(recorded_runs)]).value_counts()
+    return {model: (int(here[model]), int(every[model])) for model in here.index if every[model] > here[model]}
 
 
 def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:

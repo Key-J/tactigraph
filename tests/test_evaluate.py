@@ -139,3 +139,48 @@ def test_seed_ensembles_average_predictions_per_puzzle(tmp_path):
     write_predictions(["a"], [1000.0], tmp_path / "x_seed0.csv")
     with pytest.raises(ValueError, match="same puzzles"):
         ensemble_predictions([paths[0], tmp_path / "x_seed0.csv"])
+
+
+def test_rescoring_keeps_the_rows_of_runs_scored_elsewhere():
+    """Runs scored here replace their recorded rows; other recorded rows stay, band order kept."""
+    from tactigraph.evaluate import keep_unscored_rows
+
+    recorded = pd.DataFrame({"run": ["b1_seed0", "g1_seed0"], "rmse": [394.0, 255.0]})
+    scored = pd.DataFrame({"run": ["g2_seed0", "g1_seed0"], "rmse": [232.0, 250.0]})
+    merged = keep_unscored_rows(recorded, scored, "run")
+    assert merged["run"].tolist() == ["b1_seed0", "g1_seed0", "g2_seed0"]
+    assert merged["rmse"].tolist() == [394.0, 250.0, 232.0]  # g1 rescored, b1 kept
+    assert keep_unscored_rows(None, scored, "run")["run"].tolist() == ["g1_seed0", "g2_seed0"]
+    assert keep_unscored_rows(recorded, scored.iloc[:0], "run").equals(recorded)  # nothing scored here
+    bands = pd.DataFrame({"run": ["g1_seed0"] * 2 + ["b1_seed0"] * 2, "band": ["400-800", "2400+"] * 2})
+    merged_bands = keep_unscored_rows(bands.iloc[2:], bands.iloc[:2], "run")
+    assert merged_bands["band"].tolist() == ["400-800", "2400+", "400-800", "2400+"]  # stable within a run
+
+
+def test_reanalysis_keeps_the_columns_of_models_analyzed_elsewhere():
+    """Models analyzed here replace their columns; other models' columns stay, matched by group."""
+    from tactigraph.evaluate import keep_unscored_columns
+
+    recorded = pd.DataFrame(  # as read back from CSV: solution lengths become integers
+        {"n": [5, 7], "rmse_b1": [1.0, 2.0], "bias_b1": [0.1, 0.2], "rmse_g1": [3.0, 4.0], "bias_g1": [0.3, 0.4]},
+        index=pd.Index([1, 3], name="solution_plies"),
+    )
+    scored = pd.DataFrame(
+        {"n": [7, 5], "rmse_g1": [8.0, 9.0], "bias_g1": [0.8, 0.9], "rmse_a": [5.0, 6.0], "bias_a": [0.5, 0.6]},
+        index=pd.Index(["3", "1"]),
+    )
+    merged = keep_unscored_columns(recorded, scored)
+    assert list(merged.columns) == ["n", "rmse_a", "bias_a", "rmse_b1", "bias_b1", "rmse_g1", "bias_g1"]
+    assert merged["rmse_b1"].tolist() == [2.0, 1.0]  # kept, matched to groups "3" and "1"
+    assert merged["rmse_g1"].tolist() == [8.0, 9.0]  # recomputed here
+    assert list(keep_unscored_columns(None, scored).columns) == ["n", "rmse_a", "bias_a", "rmse_g1", "bias_g1"]
+
+
+def test_models_with_seeds_on_another_machine_are_flagged():
+    """A model counts as incomplete when the recorded tables hold seeds whose files are not here."""
+    from tactigraph.evaluate import incomplete_models
+
+    recorded = ["b1_seed0", "g1_seed0", "g1_seed1"]
+    assert incomplete_models(["g1_seed0"], recorded) == {"g1": (1, 2)}
+    assert incomplete_models(["g1_seed0", "g1_seed1"], recorded) == {}
+    assert incomplete_models(["g2_seed0", "g2_seed1"], recorded) == {}  # new model, all seeds here

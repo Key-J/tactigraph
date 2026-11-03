@@ -24,8 +24,8 @@ After the milestone:
   color (2026-11-02)
 - [ ] B3, Maia-2 + GRU, fine-tuned and from scratch: first runs done
   (2026-11-02); tuning and seeds 1–2 to do
-- [ ] G2 branches and H2, Forcing vs. Random: first runs done (2026-11-02);
-  seeds 1–2 to do
+- [x] G2 branches and H2, Forcing vs. Random: 3 seeds each with max + EMA
+  (2026-11-03)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -33,6 +33,100 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-03: `--evaluate` and `--analyze` update the shared tables instead of rewriting them
+
+Prediction files are not committed, so each machine has only its own runs,
+but the tables in `results/` are shared. Until now both commands rewrote the
+tables from the local files alone, so scoring on a machine with only some
+runs would have dropped everyone else's results.
+- Now the runs (and models) with prediction files on the machine are
+  rescored, and every other recorded row (`results/metrics_val*.csv`) or
+  model column (`results/analysis/val_by_*.csv`) is kept
+  (`keep_unscored_rows` and `keep_unscored_columns` in `evaluate.py`).
+- `metrics_val.csv` now keeps 4 decimals per run, so the summary comes out
+  the same on every machine. No earlier number changed except one rounding
+  tie (the GATv2 run's bias, 2.65 → 2.64).
+- A model with only some of its seeds on a machine keeps its recorded
+  ensemble and analysis columns, and a note is printed. The scatter figure is
+  redrawn only where B2's and G1's seed-0 files exist.
+- Checked: scoring from a copy that holds only the six G2 prediction files
+  gives byte-identical tables to a full rescore with every file. New tests in
+  `tests/test_evaluate.py`; the whole suite passes (70 tests).
+
+### 2026-11-03: G2 milestone runs done (max + EMA), and two explorations
+
+**G2 Forcing and G2 Random, 3 seeds each**, Jackie's part of the milestone
+rerun (`--arch aggrmax --ema`, G1's tuned settings, code at `ba28190`).
+Validation RMSE on the 30k subsample, scored with `evaluate.py`:
+
+| model | seed 0 | seed 1 | seed 2 | mean ± s.d. | 3-seed ensemble |
+|---|---|---|---|---|---|
+| G2 Forcing (`g2-aggrmax-ema`) | 231.7 | 232.7 | 233.2 | **232.5 ± 0.8** | 227.2 |
+| G2 Random (`g2-random-aggrmax-ema`) | 248.3 | 247.4 | 247.9 | **247.9 ± 0.5** | 242.0 |
+
+- Both beat the first sum / no-EMA runs by 6–7 points (seed 0: G2 Forcing
+  238.5, G2 Random 255.7).
+- H2: Forcing beats Random by 15.4 points, about 20 times the seed spread. The
+  gain comes from which moves the branches show, not from the extra positions.
+- Both predict low on average (bias −23.6 ± 5.6 and −14.4 ± 5.8; the first
+  runs, without EMA, were within 4 of zero). It costs only about 1 point of
+  RMSE, but worth checking whether the other EMA runs show it too.
+- Each run took 1.5–2 hours and stopped early (best epochs 15–22).
+- Scored into the shared tables (`results/metrics_val*.csv`,
+  `results/analysis/`); the prediction files and training logs stay local.
+
+**Exploration 1: which relations the trained G1 relies on.** The three
+`g1-aggrmax` checkpoints (sum of relations replaced by max, no EMA), with one
+relation and its reverse removed at prediction time:
+
+| removed | val RMSE | rise |
+|---|---|---|
+| nothing | 250.2 | — |
+| x-ray | 251.9 | +1.7 |
+| defends | 264.9 | +14.7 |
+| attacks | 292.1 | +41.9 |
+| all rule edges | 309.3 | +59.1 |
+| all temporal edges (identity + move) | 507.8 | +257.6 |
+
+- The trained model leans on attacks, then defends, and hardly on x-rays.
+- But H1, trained without rule edges, lost only 2.4 points. H1 still gives
+  every piece its rule counts (how many pieces it attacks, defends and x-rays,
+  and how many do so to it), computed from the same edges. So knowing *which*
+  pieces attack which adds little over knowing *how many*. Whether rule
+  information as a whole matters is untested: that needs H1 without the count
+  features too.
+- Without temporal edges the model is lost (worse than B1): they carry the
+  solution. Removing edges the model was never trained without exaggerates
+  the damage, so these rises measure reliance, not value.
+
+**Exploration 2: do square features help B2?** A cheap test of a
+post-milestone idea: the graph has piece nodes only, while quiet moves,
+zugzwang and pawn endgames are about squares (king escape squares, the path
+of a passed pawn). Added 17 square features (king-zone control, escape
+squares, passed pawns, distance to promotion) to B2, with B2's tuned settings
+and 3 seeds:
+
+| puzzles | count | B2 | B2 + squares | change |
+|---|---|---|---|---|
+| all | 30,000 | 281.2 | 279.1 | −2.1 |
+| zugzwang | 292 | 334.2 | 325.8 | −8.4 |
+| pawn endgame | 905 | 351.4 | 345.8 | −5.6 |
+| sacrifice | 2,456 | 270.0 | 265.6 | −4.4 |
+| mate | 6,732 | 248.5 | 244.5 | −4.0 |
+| quiet move | 995 | 300.5 | 297.4 | −3.1 |
+| pin | 2,221 | 282.7 | 279.7 | −3.1 |
+| defensive move | 1,666 | 320.8 | 319.9 | −0.9 |
+| fork | 4,192 | 268.6 | 267.7 | −0.9 |
+
+- The gains are largest where the idea predicts (zugzwang, pawn endgames) but
+  small overall. On zugzwang, G1 with max (332.1) is no better than plain B2
+  (334.2), and B3 is at 242.8.
+- The theme groups are small (zugzwang has 292 puzzles), so these need a
+  bootstrap before anyone builds square nodes on them. For the team to
+  discuss after the milestone.
+- Both explorations are scratch scripts, not in the repo yet; they move into
+  the package if the results go into the blog.
 
 ### 2026-11-02: milestone rerun with max aggregation + EMA — who runs what
 
@@ -68,14 +162,22 @@ beat the raw ones each epoch).
 **Rules**
 - Run from the latest `main` (code unchanged since `3351a8f`), and give the
   commit hash in the results commit message.
-- After each finished run, commit and push `results/preds/<run>.csv` and
-  `results/logs/<run>.csv` to `main` (`git pull --rebase` first). These are
-  new files only, so pushes never conflict.
+- Prediction files and training logs stay on the machine that made them;
+  don't commit them.
+- When a model's three seeds are done: `git pull`, then
+  `uv run python run.py --evaluate` and `uv run python run.py --analyze`.
+  Both update the shared tables in `results/` in place: they score the runs
+  whose prediction files are on your machine and keep everyone else's
+  recorded results. Commit the updated tables (`results/metrics_val*.csv`,
+  `results/analysis/`) with a short PROGRESS entry and push right away. If
+  the push is rejected: `git pull --rebase`; if `results/` conflicts, take
+  main's version (`git checkout origin/main -- results/`), rerun both
+  commands, then `git add results/` and `git rebase --continue`.
 - Every model's seeds stay on one machine, and we don't report run times
   measured on different machines.
 
-**After all 21 runs:** `run.py --evaluate` and `--analyze` on Jackie's
-machine, then the milestone report's tables are updated (due Tue Nov 10).
+**After all 21 runs:** the shared tables hold every run, and the milestone
+report's tables are updated from them (due Tue Nov 10).
 
 ### 2026-11-02: architecture exploration results (G1 variants)
 
