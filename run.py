@@ -645,9 +645,9 @@ B3_SETTINGS = {
     "ema_decay": None,  # --ema sets EMA_DECAY
 }
 # B3's search (run.py --model b3|b3-scratch --tune): the same budget as the GNN
-# (TUNING_BUDGET configurations, search seed 0), drawn for each variant. On a
-# laptop GPU one B3 trial takes about an hour, so a full search is a job for a
-# bigger machine.
+# (TUNING_BUDGET configurations, search seed 0), drawn for each variant. One
+# B3 trial takes about an hour on a single GPU, so a full search takes about 20
+# GPU-hours per variant.
 B3_SEARCH_SPACE = {
     "lr": [3e-5, 1e-4, 3e-4],
     "weight_decay": [1e-5, 1e-4, 1e-3],

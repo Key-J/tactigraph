@@ -110,17 +110,13 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
   enough that averaging three gains about 10 points; B2's seeds barely
   differ. Ensembles are reported next to the per-seed mean, never instead of
   it.
-- **Incidents on the laptop GPU:**
-  - The first `aggrmax` run was lost to a blue screen at 13:07 (an NVIDIA
-    driver timeout, bug check 0x116) while the laptop was locked.
-  - Seed 2's first attempt died with a CUDA error while tests were using the
-    GPU at the same time.
-  - Both were rerun. Rules from now on: no other GPU jobs during training,
-    and don't lock the laptop while a run is going.
+- **Two runs were interrupted by GPU errors and rerun:** the first `aggrmax`
+  run, and seed 2's first attempt, which failed while tests were using the
+  GPU at the same time. Rule: no other GPU jobs during training.
 
 ### 2026-11-02: architecture exploration running (G1, seed 0)
 
-- **Running now** on the laptop GPU, one after another, about 15–20 min each.
+- **Running now**, one after another, about 15–20 min each.
   Each run changes one design choice of the tuned G1 model (254.7 ± 1.5)
   and keeps G1's tuned settings.
   - `g1-aggrmax_seed0` (`--arch aggrmax`): the 10 relations' outputs are
@@ -160,7 +156,7 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
 - **Tests:** the EMA update matches its formula; a run with `ema_decay`
   returns, checkpoints and scores the averaged weights; ensembles average per
   puzzle regardless of row order and reject files with different puzzles.
-- **Partial run (laptop CPU, ~17 min/epoch, stopped being tracked at epoch 9):**
+- **Partial run (on CPU, ~17 min/epoch, stopped being tracked at epoch 9):**
   `g1-ema_seed0` best val RMSE 252.4 (epoch 9) vs 255.1 for the same run's raw
   weights and 254.7 ± 1.5 for G1. The raw weights swing between epochs
   (263 at epoch 7, 278 at epoch 9); the average improved every epoch.
@@ -290,11 +286,11 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
     800–1200 band to −403 above 2400. That is more than the other models'
     usual pull towards the mean. It is a single, untuned run, stopped
     early at epoch 3, so treat it as provisional.
-- **Runs:** each epoch takes about 140 s on the laptop GPU (100k puzzles).
+- **Runs:** each epoch takes about 140 s (100k puzzles).
   - Fine-tuned: best at epoch 3, stopped after 8; 25 minutes.
   - From scratch: 10 epochs; 25 minutes.
   - Both overfit quickly (the training loss keeps falling, validation rises).
-- **Still open:** B3's tuning (about 20 GPU-hours per variant on the laptop)
+- **Still open:** B3's tuning (about 20 GPU-hours per variant)
   and seeds 1–2; see `team_decisions.md`.
 
 ### 2026-11-02: H1 (G1 without rule edges)
@@ -344,7 +340,7 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
     least (−7).
   - Every model still pulls predictions towards the mean (over-rating easy
     puzzles, under-rating hard ones), G1 the least.
-- **Runs:** each takes 12–20 minutes on an RTX 5070 Ti laptop GPU. The seeds
+- **Runs:** each takes 12–20 minutes. The seeds
   vary by ±1.5 RMSE. Repeating seed 0 gave 255.9 here against 254.8 in the
   search, so GPU non-determinism alone moves a run by about a point.
 - **Next:** H1 (G1 without rule edges) is running with the same settings,
@@ -451,7 +447,7 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
 - **Tuning:** `run.py --model b3 --tune` (likewise `b3-scratch`) runs the
   same kind of resumable 20-configuration search as the GNN: learning rate,
   weight decay, dropout, auxiliary weight, GRU size and schedule. **Compute
-  warning:** one B3 trial takes about an hour on the laptop GPU, so a full
+  warning:** one B3 trial takes about an hour, so a full
   search is about 20 GPU-hours per variant. The team should decide where to
   run it (e.g. GCP).
 - **Not done yet:** real runs and B3's tuning, after the GNN's core runs. The provisional choices
@@ -677,17 +673,16 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
   - AdamW with learning rate 1e-3 and weight decay 1e-4; batches of 128.
   - At most 40 epochs, patience 5.
   - 2,201,601 parameters, the same for G0 and G1.
-  - About 86 s per epoch on an RTX 5070 Ti laptop GPU; 13–17 minutes per
-    run.
+  - About 86 s per epoch; 13–17 minutes per run.
 - **Still to do for the milestone table:** seeds 1 and 2 for G0 and G1, after
   the team agrees on the GNN tuning budget (20 configurations, like B2).
 - **Good to know.**
   - Training assembles batches in the main process. Forked DataLoader
     workers copied the parent's memory and exhausted 16 GB within two
     epochs.
-  - Running the CPU tests next to a GPU training run pushed the laptop CPU
-    to about 100 °C. The model tests now use 4 CPU threads; avoid running
-    CPU-heavy jobs side by side.
+  - Running the CPU tests next to a GPU training run overloaded the CPU.
+    The model tests now use 4 CPU threads; avoid running CPU-heavy jobs side
+    by side.
 
 ### 2026-11-01: pilot on 5k puzzles, and cached graphs
 
@@ -988,7 +983,7 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
   - A plain `uv add maia2` fails. It resolves with
     `override-dependencies = ["torch==2.11.0"]` under `[tool.uv]`. It is not in
     `pyproject.toml` yet, since B3 comes after the milestone.
-  - Training speed on an RTX 5070 Ti laptop GPU: about 1,300 puzzles per
+  - Training speed: about 1,300 puzzles per
     second (128 puzzles of 5 positions per step, mixed precision, 1.5 GB of GPU
     memory). That is roughly 1.3 minutes per epoch of 100k puzzles, counting
     model time only.
@@ -1010,7 +1005,7 @@ machine, then the milestone report's tables are updated (due Tue Nov 10).
     real graph builder exists.
   - `run.py`: parses `--model`, `--graph` and `--seed`; no model is wired in
     yet.
-- Checked the environment on WSL2 with an RTX 5070 Ti: `uv sync` installs
+- Checked the environment on a CUDA GPU: `uv sync` installs
   cleanly, CUDA is available, and a batch of dummy graphs runs forward and
   backward through a `HeteroConv` of `TransformerConv` layers on the GPU.
   macOS and native Windows are untested so far.

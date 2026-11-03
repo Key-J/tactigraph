@@ -41,8 +41,8 @@ packages = ["tactigraph"]
 [tool.uv]
 override-dependencies = ["torch==2.11.0"]
 
-# torch comes from PyTorch's CUDA 12.8 index on Linux and Windows (works on
-# RTX 50-series; also runs on CPU if a machine has no NVIDIA GPU), and from
+# torch comes from PyTorch's CUDA 12.8 index on Linux and Windows (supports
+# current NVIDIA GPUs; also runs on CPU if a machine has no NVIDIA GPU), and from
 # the regular index on macOS (Apple Silicon: CPU/MPS build).
 [tool.uv.sources]
 torch = [
