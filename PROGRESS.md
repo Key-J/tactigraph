@@ -36,6 +36,44 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-04: G2 and fine-tuned B3 at 300k; B3's learning rate tuned
+
+**Validation RMSE at 300k training puzzles** (30k subsample, one seed each,
+max + EMA for G2):
+
+| model | 100k | 300k | MAE (300k) | Spearman (300k) | bias (300k) |
+|---|---|---|---|---|---|
+| G2 Forcing | 232.5 ± 0.8 | **213.0** | 161.1 | 0.846 | −19.8 |
+| B3 fine-tuned | 227.5 ± 0.5 | 214.7 | 164.8 | 0.853 | −53.0 |
+| G1 | 246.0 ± 1.0 | 228.8 | 175.6 | 0.818 | −26.6 |
+| B2 | 281.2 ± 0.1 | 276.3 ± 0.3 | 221.1 | 0.708 | 0.7 |
+
+- **G2 at 300k is our best model**, 1.8 points ahead of fine-tuned B3 at
+  equal data, which leads on rank correlation (0.853 vs 0.846). With one seed
+  each the gap is suggestive, not settled (seed s.d. was 0.5–0.8 at 100k).
+  More data helped G2 by 19.6 points; the branches' lead over G1 held (15.8
+  at 300k, 13.5 at 100k).
+- **The two make different mistakes:** their errors correlate 0.66, and
+  averaging their predictions 50/50 (weights fixed, not fitted) gives 194.9,
+  18 points better than either. B3's low bias grew at 300k (−53.0, from
+  −47.5); G2's did not (−19.8).
+- **B3's learning rate, searched** (`run.py --model b3 --tune`, likewise
+  `b3-scratch`; 3 rates per variant, EMA on, patience 3; at 100k):
+  fine-tuned 1e-5 233.2, 3e-5 229.6, **1e-4 227.7**; from scratch 1e-4
+  316.1, **3e-4 314.8**, 1e-3 320.8. The winners are the first-run values,
+  so the existing B3 numbers stand, now as tuned. Fine-tuned B3's winner is
+  the largest rate tried, so a larger one is untested. The search replaces
+  the planned 20-configuration search (decided 2026-11-04); report wording:
+  "B3's learning rate was tuned". Björkqvist's paper does not report his
+  learning rate (Schedule-Free AdamW, about 4.1M puzzles, inverse-RD
+  weighting).
+- G2 at 300k ran from the memory-mapped cache (`--mmap-graphs`): about 12
+  min per epoch, 30 epochs, about 6 h. Fine-tuned B3 at 300k: about 6.6 min
+  per epoch, best at epoch 3, about 1 h.
+- Tests: the B3 search trains each rate once with EMA and the short patience,
+  resumes and saves the winner; each grid holds its first-run value. The
+  whole suite passes (85 tests).
+
 ### 2026-11-03: memory-mapped graph caches (`--mmap-graphs`), for caches larger than memory
 
 - **What:** `run.py --mmap-graphs` loads the graph caches memory-mapped

@@ -5,6 +5,7 @@ model's seeds by them; a new option must leave every existing name unchanged.
 Run with ``uv run pytest``.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -77,3 +78,35 @@ def test_training_samples_are_nested():
     small = select_puzzles(puzzles, "train", n=30_000)["PuzzleId"].tolist()
     large = select_puzzles(puzzles, "train", n=100_000)["PuzzleId"].tolist()
     assert large[:30_000] == small
+
+
+def test_b3_search_tries_its_learning_rates_with_the_weight_average(tmp_path, monkeypatch):
+    """The B3 search trains each learning rate of its grid once (EMA, short patience), resumes, and saves the best."""
+    import pandas as pd
+    import torch
+
+    calls = []
+
+    def fake_train_b3(settings, model_name, train, val, seed, checkpoint_path=None):
+        calls.append(settings)
+        rmse = {1e-5: 230.0, 3e-5: 225.0, 1e-4: 228.0}[settings["lr"]]  # 3e-5 is best
+        history = pd.DataFrame({"epoch": [1, 2], "val_rmse": [rmse + 5, rmse]})
+        return torch.nn.Linear(1, 1), history, None
+
+    monkeypatch.setattr(run, "train_b3", fake_train_b3)
+    monkeypatch.setattr(run, "load_samples", lambda workers, train_size=run.TRAIN_SAMPLE: (None, None))
+    monkeypatch.setattr(run, "TUNING_DIR", tmp_path)
+    args = run.parse_args(["--model", "b3", "--tune"])
+    run.tune_b3(args)
+    assert [settings["lr"] for settings in calls] == run.B3_LR_GRID["b3"]
+    assert all(s["ema_decay"] == run.EMA_DECAY and s["patience"] == run.B3_SEARCH_PATIENCE for s in calls)
+    assert json.loads((tmp_path / "b3_best.json").read_text()) == {"lr": 3e-5}
+    run.tune_b3(args)  # every trial is recorded, so a rerun trains nothing
+    assert len(calls) == 3
+
+
+def test_b3_learning_rate_grids_contain_the_first_run_values():
+    """Each variant's grid includes the learning rate its untuned runs used, and the grids differ."""
+    for model in ("b3", "b3-scratch"):
+        assert run.B3_SETTINGS["lr"][model] in run.B3_LR_GRID[model]
+    assert run.B3_LR_GRID["b3"] != run.B3_LR_GRID["b3-scratch"]

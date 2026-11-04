@@ -180,8 +180,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--tune",
         action="store_true",
         help=(
-            "with --model b2 or --model gnn (G1): search the settings on the validation subsample "
-            "and save the best (results/tuning/)"
+            "with --model b2, gnn (G1), b3 or b3-scratch: search the settings (B3: the learning rate) "
+            "on the validation subsample and save the best (results/tuning/)"
         ),
     )
     parser.add_argument(
@@ -769,18 +769,16 @@ B3_SETTINGS = {
     "schedule": "none",
     "ema_decay": None,  # --ema sets EMA_DECAY
 }
-# B3's search (run.py --model b3|b3-scratch --tune): the same budget as the GNN
-# (TUNING_BUDGET configurations, search seed 0), drawn for each variant. One
-# B3 trial takes about an hour on a single GPU, so a full search takes about 20
-# GPU-hours per variant.
-B3_SEARCH_SPACE = {
-    "lr": [3e-5, 1e-4, 3e-4],
-    "weight_decay": [1e-5, 1e-4, 1e-3],
-    "dropout": [0.1, 0.2, 0.3],
-    "aux_weight": [0.05, 0.1, 0.3],
-    "gru_hidden": [256, 512],
-    "schedule": ["none", "cosine"],
-}
+# B3's search (run.py --model b3|b3-scratch --tune; decided 2026-11-04): the
+# learning rate only, the setting that matters most when fine-tuning (at 1e-4
+# the fine-tuned runs peaked by epoch 3 and predicted 47 points too low on
+# average); the other settings stay as in B3_SETTINGS. Each variant has its own
+# grid around its first-run value, since fine-tuning a pretrained network wants
+# smaller steps than training from scratch. Trials train with the weight average
+# (EMA_DECAY), as the final runs do, and stop after B3_SEARCH_PATIENCE epochs
+# without improvement (the final runs keep B3_SETTINGS' patience of 5).
+B3_LR_GRID = {"b3": [1e-5, 3e-5, 1e-4], "b3-scratch": [1e-4, 3e-4, 1e-3]}
+B3_SEARCH_PATIENCE = 3
 
 
 def b3_settings(model: str) -> tuple:
@@ -882,14 +880,15 @@ def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
 
 
 def tune_b3(args: argparse.Namespace) -> None:
-    """Search B3's settings (``b3`` or ``b3-scratch``): ``TUNING_BUDGET`` configurations, resumable.
+    """Search B3's learning rate (``b3`` or ``b3-scratch``) over ``B3_LR_GRID``, resumable.
 
-    Works like ``tune_gnn``: configurations from ``B3_SEARCH_SPACE`` (search
-    seed 0), each trained once with seed 0 and early stopping on the
-    validation subsample; every finished trial is appended at once to
-    ``results/tuning/<model>_search.csv`` (history in
-    ``results/tuning/<model>_trials/``), a rerun skips finished trials, and
-    the winner is written to ``results/tuning/<model>_best.json``.
+    Works like ``tune_gnn``: each learning rate is trained once with seed 0,
+    the weight average and early stopping (``B3_SEARCH_PATIENCE``) on the
+    validation subsample, from the first-run settings otherwise; every
+    finished trial is appended at once to ``results/tuning/<model>_search.csv``
+    (history in ``results/tuning/<model>_trials/``), a rerun skips finished
+    trials, and the winner is written to ``results/tuning/<model>_best.json``,
+    which later B3 runs use (``b3_settings``).
 
     Args:
         args: Options from ``parse_args`` (``model``, ``workers``).
@@ -899,16 +898,17 @@ def tune_b3(args: argparse.Namespace) -> None:
     import torch
 
     from tactigraph.model import count_parameters
-    from tactigraph.train import append_trial, finished_trials, sample_configurations
+    from tactigraph.train import append_trial, finished_trials
 
     search_path = TUNING_DIR / f"{args.model}_search.csv"
-    configurations = sample_configurations(B3_SEARCH_SPACE, TUNING_BUDGET, seed=0)
+    configurations = [{"lr": lr} for lr in B3_LR_GRID[args.model]]
     done = finished_trials(search_path)
     print(f"{args.model} search: {len(configurations)} configurations, {len(done)} already finished", flush=True)
     if len(done) < len(configurations):
         (TUNING_DIR / f"{args.model}_trials").mkdir(parents=True, exist_ok=True)
         train, val = load_samples(args.workers)
-        base = {**B3_SETTINGS, "lr": B3_SETTINGS["lr"][args.model]}  # the search starts from the defaults
+        # the first-run settings, trained as the final runs are but with a shorter patience
+        base = {**B3_SETTINGS, "ema_decay": EMA_DECAY, "patience": B3_SEARCH_PATIENCE}
         for trial, configuration in enumerate(configurations):
             if trial in done:
                 continue
