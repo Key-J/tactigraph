@@ -17,6 +17,7 @@ Examples::
     uv run python run.py --model gnn --graph g2 --branches random --seed 0   # G2, Random branches
     uv run python run.py --model b3-scratch --seed 0
     uv run python run.py --model gnn --graph g1 --ema --seed 0               # keep an average of the weights
+    uv run python run.py --model gnn --graph g2 --train-size 300000 --mmap-graphs --seed 0   # cache larger than RAM
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
 reuse them), then writes the split sizes and rating histograms to
@@ -100,7 +101,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     Returns:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
         ``evaluate``, ``analyze``, ``figures``, ``model``, ``graph``, ``branches``,
-        ``ablation``, ``arch``, ``tune``, ``seed`` and ``workers``.
+        ``ablation``, ``arch``, ``tune``, ``ema``, ``train_size``,
+        ``mmap_graphs``, ``graph_cache_dir``, ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -190,6 +192,33 @@ def parse_args(argv=None) -> argparse.Namespace:
             f"moving average of the weights (decay {EMA_DECAY}); runs are named e.g. g1-ema_seed0"
         ),
     )
+    parser.add_argument(
+        "--train-size",
+        type=int,
+        default=TRAIN_SAMPLE,
+        metavar="N",
+        help=(
+            f"training puzzles (default: {TRAIN_SAMPLE:,}); every size is a nested sample, the first N "
+            "of a fixed shuffle, and a non-default size adds -n<size> to the run name (e.g. g1-n300k_seed0)"
+        ),
+    )
+    parser.add_argument(
+        "--mmap-graphs",
+        action="store_true",
+        help=(
+            "with --model gnn or --graphs: memory-map the graph caches instead of reading them into memory, "
+            "for caches larger than RAM; same results; Linux only (forked loader workers)"
+        ),
+    )
+    parser.add_argument(
+        "--graph-cache-dir",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "with --model gnn or --graphs: root folder of the graph caches (default: cache/graphs/); "
+            "under WSL, a folder on the Linux file system makes --mmap-graphs fast"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
         "--workers",
@@ -205,6 +234,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
     if args.ema and (args.model not in ("gnn", "b3", "b3-scratch") or args.tune):
         parser.error("--ema applies to training runs of --model gnn, b3 or b3-scratch (not to b1, b2 or --tune)")
+    if args.train_size <= 0:
+        parser.error("--train-size must be positive")
+    if args.train_size != TRAIN_SAMPLE and (args.tune or (standalone and not args.graphs)):
+        parser.error("--train-size applies to training runs and --graphs (searches stay on the default sample)")
+    if (args.mmap_graphs or args.graph_cache_dir) and not (args.model == "gnn" or args.graphs):
+        parser.error("--mmap-graphs and --graph-cache-dir apply to --model gnn and --graphs")
     return args
 
 
@@ -220,7 +255,8 @@ def get_run_name(args: argparse.Namespace) -> str:
         when there is one (``g1-norule_seed0``, ``g1-aggrmean_seed0``,
         ``g2-random_seed0``), otherwise ``"<model>_seed<seed>"`` (e.g.
         ``b2_seed0``). ``--ema`` adds ``-ema`` (``g1-ema_seed0``,
-        ``b3-ema_seed0``).
+        ``b3-ema_seed0``), and a ``--train-size`` other than ``TRAIN_SAMPLE``
+        adds it last (``g1-aggrmax-ema-n300k_seed0``, ``b2-n30k_seed0``).
     """
     if args.model == "gnn":
         prefix = args.graph
@@ -234,7 +270,25 @@ def get_run_name(args: argparse.Namespace) -> str:
         prefix = args.model
     if args.ema:
         prefix += "-ema"
+    if args.train_size != TRAIN_SAMPLE:
+        prefix += f"-n{sample_size_label(args.train_size)}"
     return f"{prefix}_seed{args.seed}"
+
+
+def sample_size_label(n: int) -> str:
+    """Write a sample size compactly for run names: 30000 -> ``"30k"``, 1000000 -> ``"1m"``, 12345 -> ``"12345"``.
+
+    Args:
+        n: Number of puzzles.
+
+    Returns:
+        The label.
+    """
+    if n % 1_000_000 == 0:
+        return f"{n // 1_000_000}m"
+    if n % 1_000 == 0:
+        return f"{n // 1_000}k"
+    return str(n)
 
 
 def prepare_data(workers: int) -> None:
@@ -360,31 +414,71 @@ def ablation_switches(ablation, branches: str = "forcing") -> dict:
     return {"mobility": ablation != "nomob", "with_rule_edges": ablation != "norule", "branch_policy": branches}
 
 
-def build_graph_caches(variant: str, workers: int, ablation=None, branches: str = "forcing") -> None:
+def graph_storage(args: argparse.Namespace) -> dict:
+    """Where the graph caches live and how they are read (``--graph-cache-dir``, ``--mmap-graphs``).
+
+    Prints the choice when it is not the default, and warns when memory-mapped
+    caches sit under ``/mnt/``, a Windows drive in WSL, where mapped reads are
+    slow.
+
+    Args:
+        args: Options from ``parse_args``.
+
+    Returns:
+        Keyword arguments for ``tactigraph.graphs.load_or_build_graphs``:
+        ``mmap``, and ``cache_dir`` when one was given.
+    """
+    storage = {"mmap": args.mmap_graphs}
+    if args.graph_cache_dir is not None:
+        storage["cache_dir"] = args.graph_cache_dir.expanduser().resolve()
+    if args.mmap_graphs or args.graph_cache_dir is not None:
+        # the default root is tactigraph.graphs.CACHE_DIR (not imported here: it loads torch)
+        root = storage.get("cache_dir", Path(__file__).resolve().parent / "cache" / "graphs")
+        how = "memory-mapped" if args.mmap_graphs else "read into memory"
+        print(f"graph caches: {root} ({how})", flush=True)
+        if args.mmap_graphs and str(root).startswith("/mnt/"):
+            print("warning: memory-mapped caches under /mnt/ are slow in WSL; use --graph-cache-dir", flush=True)
+    return storage
+
+
+def build_graph_caches(
+    variant: str,
+    workers: int,
+    ablation=None,
+    branches: str = "forcing",
+    train_size: int = TRAIN_SAMPLE,
+    storage: dict = None,
+) -> None:
     """Build and cache the graphs every model run will load.
 
     Covers the training sample and the validation subsample (see
-    ``load_samples``); files go under ``cache/graphs/`` (see
-    ``tactigraph.graphs.graph_cache_path``). Existing caches are reused.
+    ``load_samples``); files go under ``cache/graphs/`` or the folder given
+    with ``--graph-cache-dir`` (see ``tactigraph.graphs.graph_cache_path``).
+    Existing caches are reused.
 
     Args:
         variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"``.
         workers: Processes for building the graphs.
         ablation: ``None``, or an ``--ablation`` value for an ablated variant.
         branches: G2's branch policy.
+        train_size: Number of training puzzles (``--train-size``).
+        storage: Keyword arguments from ``graph_storage`` (cache folder and
+            memory-mapping); ``None`` for the defaults. With ``--mmap-graphs``
+            the check after building reads almost nothing into memory.
     """
     import time
 
-    from tactigraph.graphs import graph_cache_path, load_or_build_graphs  # local import: loads torch
+    from tactigraph.graphs import CACHE_DIR, graph_cache_path, load_or_build_graphs  # local import: loads torch
 
-    train, val = load_samples(workers)
+    storage = storage or {}
+    train, val = load_samples(workers, train_size)
     for split, rows in (("train", train), ("val", val)):
         start = time.perf_counter()
         switches = ablation_switches(ablation, branches)
-        graphs = load_or_build_graphs(rows, split, variant, processes=workers, **switches)
+        graphs = load_or_build_graphs(rows, split, variant, processes=workers, **switches, **storage)
         count = len(graphs)
         del graphs  # free the training graphs before the validation ones are built
-        path = graph_cache_path(split, len(rows), variant, **switches)
+        path = graph_cache_path(split, len(rows), variant, cache_dir=storage.get("cache_dir", CACHE_DIR), **switches)
         # A cache is one file, or (G2 and every newer cache) parts named <stem>.part<k>.pt.
         files = [path] if path.exists() else sorted(path.parent.glob(f"{path.stem}.part*.pt"))
         size_gb = sum(file.stat().st_size for file in files) / 1e9
@@ -393,19 +487,22 @@ def build_graph_caches(variant: str, workers: int, ablation=None, branches: str 
         print(f"{variant} {split}: {count:,} graphs, {size_gb:.2f} GB at {where} ({seconds:.0f} s)")
 
 
-def load_samples(workers: int) -> tuple:
+def load_samples(workers: int, train_size: int = TRAIN_SAMPLE) -> tuple:
     """Load the training sample and the validation subsample every model uses.
 
     Args:
         workers: Processes to use if the split table has to be built.
+        train_size: Number of training puzzles (``--train-size``). Samples
+            are nested: the first 30k puzzles of the 100k sample are the 30k
+            sample, and so on, while the validation subsample never changes.
 
     Returns:
-        ``(train, val)``: the first ``TRAIN_SAMPLE`` training puzzles and the
+        ``(train, val)``: the first ``train_size`` training puzzles and the
         first ``VAL_SAMPLE`` validation puzzles that pass the filters (see
         ``tactigraph.data.select_puzzles``).
     """
     puzzles = load_puzzles(processes=workers)
-    return select_puzzles(puzzles, "train", n=TRAIN_SAMPLE), select_puzzles(puzzles, "val", n=VAL_SAMPLE)
+    return select_puzzles(puzzles, "train", n=train_size), select_puzzles(puzzles, "val", n=VAL_SAMPLE)
 
 
 def run_b2(args: argparse.Namespace):
@@ -425,7 +522,7 @@ def run_b2(args: argparse.Namespace):
     """
     from tactigraph.baselines import build_b2_features, predict_lightgbm, train_lightgbm, tune_lightgbm
 
-    train, val = load_samples(args.workers)
+    train, val = load_samples(args.workers, args.train_size)
     X_train = build_b2_features(train, "train", args.workers)
     X_val = build_b2_features(val, "val", args.workers)
     y_train, y_val = train["Rating"].to_numpy(dtype=float), val["Rating"].to_numpy(dtype=float)
@@ -462,7 +559,14 @@ def gnn_settings() -> tuple:
     return dict(GNN_SETTINGS), "first-run defaults (no search results yet)"
 
 
-def load_graph_samples(variant: str, workers: int, ablation=None, branches: str = "forcing") -> tuple:
+def load_graph_samples(
+    variant: str,
+    workers: int,
+    ablation=None,
+    branches: str = "forcing",
+    train_size: int = TRAIN_SAMPLE,
+    storage: dict = None,
+) -> tuple:
     """Load the cached graphs of the training sample and validation subsample.
 
     Args:
@@ -470,6 +574,9 @@ def load_graph_samples(variant: str, workers: int, ablation=None, branches: str 
         workers: Processes for building the graphs if a cache is missing.
         ablation: ``None``, or an ``--ablation`` value for an ablated variant.
         branches: G2's branch policy.
+        train_size: Number of training puzzles (``--train-size``).
+        storage: Keyword arguments from ``graph_storage`` (cache folder and
+            memory-mapping); ``None`` for the defaults.
 
     Returns:
         ``(train_graphs, val_graphs, ratings)``: two ``PuzzleGraphs``
@@ -478,10 +585,11 @@ def load_graph_samples(variant: str, workers: int, ablation=None, branches: str 
     """
     from tactigraph.graphs import load_or_build_graphs  # local import: loads torch
 
-    train, val = load_samples(workers)
+    storage = storage or {}
+    train, val = load_samples(workers, train_size)
     switches = ablation_switches(ablation, branches)
-    train_graphs = load_or_build_graphs(train, "train", variant, processes=workers, **switches)
-    val_graphs = load_or_build_graphs(val, "val", variant, processes=workers, **switches)
+    train_graphs = load_or_build_graphs(train, "train", variant, processes=workers, **switches, **storage)
+    val_graphs = load_or_build_graphs(val, "val", variant, processes=workers, **switches, **storage)
     return train_graphs, val_graphs, train["Rating"].to_numpy(dtype=float)
 
 
@@ -525,6 +633,7 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
     # Four loader workers assemble batches while the GPU trains. This is safe
     # for memory only because PuzzleGraphs.get does not cache graphs (PyG's
     # default does, and every worker then filled its own copy of the dataset).
+    # Workers are forked, so with --mmap-graphs they share the mapped cache.
     loader_options = dict(num_workers=LOADER_WORKERS, persistent_workers=True)
     train_loader = DataLoader(train_graphs, batch_size=settings["batch_size"], shuffle=True, **loader_options)
     val_loader = DataLoader(val_graphs, batch_size=2 * settings["batch_size"], **loader_options)
@@ -570,7 +679,9 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         settings = {**settings, "ema_decay": EMA_DECAY}
         source += " + --ema"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
-    train_graphs, val_graphs, ratings = load_graph_samples(args.graph, args.workers, args.ablation, args.branches)
+    train_graphs, val_graphs, ratings = load_graph_samples(
+        args.graph, args.workers, args.ablation, args.branches, args.train_size, graph_storage(args)
+    )
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
@@ -611,7 +722,7 @@ def tune_gnn(args: argparse.Namespace) -> None:
     print(f"GNN search: {len(configurations)} configurations, {len(done)} already finished", flush=True)
     if len(done) < len(configurations):
         (TUNING_DIR / "gnn_trials").mkdir(parents=True, exist_ok=True)
-        train_graphs, val_graphs, ratings = load_graph_samples("g1", args.workers)
+        train_graphs, val_graphs, ratings = load_graph_samples("g1", args.workers, storage=graph_storage(args))
         for trial, configuration in enumerate(configurations):
             if trial in done:
                 continue
@@ -761,7 +872,7 @@ def run_b3(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         settings = {**settings, "ema_decay": EMA_DECAY}
         source += " + --ema"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
-    train, val = load_samples(args.workers)
+    train, val = load_samples(args.workers, args.train_size)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     model, history, val_loader = train_b3(settings, args.model, train, val, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
@@ -988,15 +1099,17 @@ def main(argv=None) -> None:
         run_graph_pilot(args.workers)
         return
     if args.graphs:
-        build_graph_caches(args.graph, args.workers, args.ablation, args.branches)
+        build_graph_caches(
+            args.graph, args.workers, args.ablation, args.branches, args.train_size, graph_storage(args)
+        )
         return
     run_name = get_run_name(args)
     preds_path = PREDS_DIR / f"{run_name}.csv"
-    print(f"run {run_name}: model={args.model} graph={args.graph} seed={args.seed}")
+    print(f"run {run_name}: model={args.model} graph={args.graph} seed={args.seed} train_size={args.train_size:,}")
     if args.model == "b1":
         from tactigraph.baselines import predict_training_mean
 
-        train, val = load_samples(args.workers)
+        train, val = load_samples(args.workers, args.train_size)
         preds = predict_training_mean(train, val)
     elif args.model == "b2":
         preds = run_b2(args)

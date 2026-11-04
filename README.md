@@ -85,6 +85,7 @@ order (rows fill in as the project progresses):
 | 5. Baseline B3 | `uv run python run.py --model b3 --seed 0` (likewise `b3-scratch`) | `results/preds/b3_seed0.csv`, `results/logs/b3_seed0.csv`, `checkpoints/b3_seed0/` | implemented and tested; the first run downloads Maia-2's 280 MB weights into `cache/maia2/`; about 140 s per epoch, about 25 min per run with early stopping |
 | 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_ensembles.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme, two figures) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 | 7. Graph-construction figures | `uv run python run.py --figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | works: seconds; drawn from the graph builder's output for the example puzzle (Fig. 1) |
+| 8. Learning curve | `uv run python run.py --model gnn --graph g1 --arch aggrmax --ema --train-size 30000 --seed 0` (likewise `300000`); `--model b2 --train-size 30000 --seed 0` (seeds 0–2, likewise `300000`) | `results/preds/g1-aggrmax-ema-n30k_seed0.csv`, `b2-n300k_seed0.csv`, …; then step 6 | done (2026-11-03): validation RMSE at 30k / 100k / 300k training puzzles: G1 268.2 / 246.0 / 228.8 (one seed at 30k and 300k), B2 287.3 / 281.2 / 276.3 (3 seeds); G1 at 300k takes about 2.5 h. Caches larger than memory: see Graphs |
 
 Hardware, run times and the exact list of runs behind each table will be added
 here as the experiments land.
@@ -187,6 +188,13 @@ so far: `b1`, `b2` and `gnn`.
   the epoch-to-epoch noise of the validation RMSE. The log records both
   RMSEs per epoch (`val_rmse` averaged, `val_rmse_raw` trained). Runs are
   named e.g. `g1-ema_seed0`.
+- **Training-sample size** (`--train-size N`, default 100,000): trains on the
+  first N puzzles of the training split's fixed shuffle, so samples are
+  nested (the 30k sample is the start of the 100k one, which is the start of
+  the 300k one) and the validation subsample stays the same. Graph and
+  feature caches are kept per size. A non-default size is added to the run
+  name, e.g. `g1-aggrmax-ema-n300k_seed0`. Searches (`--tune`) stay on the
+  default sample.
 - **Seed ensembles**: `--evaluate` also averages the predictions of every
   model's seeds per puzzle and scores that as one predictor
   (`results/metrics_val_ensembles.csv`). It is a separate row, never a
@@ -218,6 +226,26 @@ builds the G1 graphs of the 100k training sample and the 30k validation
 subsample once (`tactigraph.graphs.load_or_build_graphs`) and saves them
 under `cache/graphs/`. The folder name includes the data revision and the
 versions of the split and of the builder, so a stale cache is never reused.
+
+Caches larger than memory, such as G2 at `--train-size 300000` (about 17 GB
+with the validation graphs), can be memory-mapped with `--mmap-graphs`: the
+tensors stay in the cache files and the operating system reads in what each
+batch needs, so training sees exactly the same values while using little
+memory. `--graph-cache-dir DIR` keeps the caches in another folder; under WSL,
+mapped caches belong on the Linux file system, not on a Windows drive under
+`/mnt/`, where mapped reads are slow.
+
+```
+uv run python run.py --graphs --graph g2 --train-size 300000 --mmap-graphs --graph-cache-dir ~/tactigraph-cache/graphs
+uv run python run.py --model gnn --graph g2 --arch aggrmax --ema --train-size 300000 \
+    --mmap-graphs --graph-cache-dir ~/tactigraph-cache/graphs --seed 0
+```
+
+This works on Linux, where `DataLoader` workers are forked and share the
+mapping. On macOS and Windows the workers are spawned and would receive a copy
+of the whole dataset, so a mapped cache raises an error there instead (see
+"Caches larger than memory" in `tactigraph/graphs.py`). Without `--mmap-graphs`
+nothing changes on any system.
 
 ## Layout
 

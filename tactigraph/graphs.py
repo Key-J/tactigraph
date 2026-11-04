@@ -147,6 +147,22 @@ caches with more than ``CACHE_PART_SIZE`` graphs are built and saved in parts
 (``PuzzleGraphParts``), in compact storage (``compact_graph``: exact float16
 features, int32 indices; ``PuzzleGraphs.get`` converts back). The G0/G1
 caches built before this are single files, which still load as before.
+
+Caches larger than memory
+-------------------------
+A cache can be memory-mapped instead of read into memory
+(``load_or_build_graphs(..., mmap=True)``, ``run.py --mmap-graphs``): its
+tensors stay in the cache files, the operating system reads the pages a batch
+needs and keeps recently used ones in its file cache, and the ``DataLoader``
+workers share that cache. Batches hold exactly the same values, so training
+gives the same results; only the place the bytes come from changes.
+
+This version works where ``DataLoader`` workers are forked, i.e. Linux
+(the default start method there up to Python 3.13). A mapped dataset refuses
+to be pickled, because spawned workers (the default on macOS and Windows)
+receive the dataset pickled, and pickling would copy every mapped tensor into
+memory. Keep a mapped cache on a local disk; under WSL, on the Linux file
+system rather than a Windows drive under ``/mnt/``, where mapped reads are slow.
 """
 
 import copy
@@ -1351,11 +1367,52 @@ class PuzzleGraphs(InMemoryDataset):
             ``load_or_build_graphs``).
         transform: Optional function applied to each graph when it is
             accessed.
+        mmap: Map the file's tensors instead of reading them into memory
+            (see "Caches larger than memory" in the module docstring).
     """
 
-    def __init__(self, path, transform=None):
+    def __init__(self, path, transform=None, mmap: bool = False):
         super().__init__(root=None, transform=transform)
-        self.load(str(path), data_cls=HeteroData)
+        self.mapped = mmap
+        if mmap:
+            self._load_mapped(path)
+        else:
+            self.load(str(path), data_cls=HeteroData)
+
+    def _load_mapped(self, path) -> None:
+        """Like ``InMemoryDataset.load``, but with the file's tensors memory-mapped.
+
+        ``torch.load(..., mmap=True)`` maps the tensor storage of the file
+        instead of reading it, so loading takes almost no memory; pages are
+        read when a graph is cut out. ``weights_only=False`` because the file
+        also holds the data class; these are our own cache files.
+
+        Args:
+            path: A file written by ``InMemoryDataset.save``.
+        """
+        data, self.slices, data_cls = torch.load(str(path), mmap=True, weights_only=False)
+        self.data = data_cls.from_dict(data)
+
+    def __getstate__(self) -> dict:
+        """Pickle the dataset as usual, unless it is memory-mapped.
+
+        Spawned ``DataLoader`` workers (macOS, Windows) receive the dataset
+        pickled, which would copy every mapped tensor into memory, the very
+        thing mapping avoids. Forked workers (Linux) inherit the mapping and
+        never pickle the dataset.
+
+        Returns:
+            The instance's attributes.
+
+        Raises:
+            RuntimeError: If the dataset is memory-mapped.
+        """
+        if self.__dict__.get("mapped"):
+            raise RuntimeError(
+                "a memory-mapped graph cache works only with forked DataLoader workers (Linux); "
+                "load it without mmap here (see 'Caches larger than memory' in tactigraph/graphs.py)"
+            )
+        return self.__dict__.copy()
 
     @property
     def puzzle_ids(self) -> list:
@@ -1399,10 +1456,11 @@ class PuzzleGraphParts(torch.utils.data.ConcatDataset):
 
     Args:
         paths: The part files, in order.
+        mmap: Memory-map the parts instead of reading them into memory.
     """
 
-    def __init__(self, paths: list):
-        super().__init__([PuzzleGraphs(path) for path in paths])
+    def __init__(self, paths: list, mmap: bool = False):
+        super().__init__([PuzzleGraphs(path, mmap=mmap) for path in paths])
 
     @property
     def parts(self) -> list:
@@ -1492,6 +1550,7 @@ def load_or_build_graphs(
     cache_dir=CACHE_DIR,
     with_rule_edges: bool = True,
     branch_policy: str = "forcing",
+    mmap: bool = False,
 ) -> PuzzleGraphs:
     """Load a sample's graphs from the cache, building and caching them first if needed.
 
@@ -1504,6 +1563,8 @@ def load_or_build_graphs(
         cache_dir: Root cache folder.
         with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
         branch_policy: Passed to ``puzzle_to_graph`` (G2 only).
+        mmap: Memory-map the cache instead of reading it into memory, for
+            caches larger than memory (see the module docstring; Linux only).
 
     Returns:
         The graphs, in the order of ``rows``: a ``PuzzleGraphs`` for a cache
@@ -1521,7 +1582,7 @@ def load_or_build_graphs(
     path = graph_cache_path(split, len(rows), variant, mobility, cache_dir, with_rule_edges, branch_policy)
     manifest = path.with_suffix(".parts.json")
     if path.exists():
-        dataset = PuzzleGraphs(path)
+        dataset = PuzzleGraphs(path, mmap=mmap)
     else:
         if not manifest.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1544,7 +1605,7 @@ def load_or_build_graphs(
                 part_paths.append(part_path.name)
             manifest.write_text(json.dumps({"parts": part_paths, "graphs": len(rows)}) + "\n")
         part_names = json.loads(manifest.read_text())["parts"]
-        dataset = PuzzleGraphParts([path.parent / name for name in part_names])
+        dataset = PuzzleGraphParts([path.parent / name for name in part_names], mmap=mmap)
     expected = rows["PuzzleId"].astype(str).tolist()
     assert dataset.puzzle_ids == expected, f"{path} holds other puzzles; delete it to rebuild"
     return dataset

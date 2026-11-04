@@ -71,13 +71,60 @@ def _buffer_name(edge_type: tuple) -> str:
     return f"edge_{edge_type[1]}"
 
 
+# Rows that column_mean_std converts to float64 at a time (at most about 300 MB
+# for the widest features, the NODE_DIM node columns).
+STATISTICS_CHUNK_ROWS = 1 << 20
+
+
+def column_mean_std(blocks: list) -> tuple:
+    """Mean and sample standard deviation of each column of several row blocks, as if stacked.
+
+    The blocks are read chunk by chunk (``STATISTICS_CHUNK_ROWS`` rows) and
+    their moments merged in float64 with the pairwise update of Chan et al.,
+    so memory stays small however many rows there are; stacking a 300k-graph
+    G2 cache in float32 to compute the same numbers took about 30 GB. Columns
+    with a standard deviation of at most 1e-6 (constant ones) get 1.
+
+    Args:
+        blocks: Tensors ``[rows_k, d]`` with the same ``d`` (any dtype, e.g.
+            the float16 of compact caches; memory-mapped ones are fine).
+
+    Returns:
+        ``(mean [d], std [d])`` in float32; ``(zeros, ones)`` if there are no
+        rows at all.
+    """
+    count, mean, m2 = 0, None, None
+    for values in blocks:
+        for start in range(0, values.size(0), STATISTICS_CHUNK_ROWS):
+            chunk = values[start : start + STATISTICS_CHUNK_ROWS].double()
+            n = chunk.size(0)
+            chunk_mean = chunk.mean(dim=0)
+            chunk_m2 = ((chunk - chunk_mean) ** 2).sum(dim=0)
+            if count == 0:
+                count, mean, m2 = n, chunk_mean, chunk_m2
+            else:  # merge (count, mean, m2) with the chunk's
+                delta = chunk_mean - mean
+                total = count + n
+                mean = mean + delta * (n / total)
+                m2 = m2 + chunk_m2 + delta**2 * (count * n / total)
+                count = total
+    width = blocks[0].size(1)
+    if count == 0:
+        return torch.zeros(width), torch.ones(width)
+    # one row has no spread (torch.std would give NaN); it is treated as constant
+    std = (m2 / (count - 1)).sqrt() if count > 1 else torch.zeros_like(m2)
+    return mean.float(), torch.where(std > 1e-6, std, torch.ones_like(std)).float()
+
+
 def feature_statistics(graphs) -> dict:
     """Mean and standard deviation of every node and edge feature column.
 
     Computed once on the training graphs and stored in the model, so that the
     same fixed standardization applies to training, validation and test
     graphs. Columns that never vary (e.g. the branch flag in G0/G1) get a
-    standard deviation of 1, so they are only centered.
+    standard deviation of 1, so they are only centered. Uses
+    ``column_mean_std``, so it needs little memory even for caches that are
+    larger than memory and memory-mapped.
 
     Args:
         graphs: A ``tactigraph.graphs.PuzzleGraphs`` or ``PuzzleGraphParts``
@@ -88,18 +135,11 @@ def feature_statistics(graphs) -> dict:
         ``edge_type`` -> ``(mean [d], std [d])`` per relation in
         ``EDGE_TYPES``.
     """
-
-    def mean_std(values: torch.Tensor) -> tuple:
-        if values.size(0) == 0:
-            return torch.zeros(values.size(1)), torch.ones(values.size(1))
-        std = values.std(dim=0)
-        return values.mean(dim=0), torch.where(std > 1e-6, std, torch.ones_like(std))
-
-    # every graph's tensors, stacked (a cache saved in parts has one block per part)
+    # every graph's tensors (a cache saved in parts has one block per part)
     blocks = [part._data for part in getattr(graphs, "parts", [graphs])]
-    stats = {"node": mean_std(torch.cat([data[PIECE].x.float() for data in blocks]))}
+    stats = {"node": column_mean_std([data[PIECE].x for data in blocks])}
     for edge_type in EDGE_TYPES:
-        stats[edge_type] = mean_std(torch.cat([data[edge_type].edge_attr.float() for data in blocks]))
+        stats[edge_type] = column_mean_std([data[edge_type].edge_attr for data in blocks])
     return stats
 
 

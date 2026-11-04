@@ -89,3 +89,27 @@ def test_architecture_variants_run():
         assert out.shape == (4,) and torch.isfinite(out).all(), options
         out.sum().backward()
         assert model.encoder.weight.grad is not None, options
+
+
+def test_column_statistics_match_stacking_every_row(monkeypatch):
+    """column_mean_std merges chunks and blocks into the mean and sample s.d. of all rows stacked."""
+    import tactigraph.model as model_module
+    from tactigraph.model import column_mean_std
+
+    generator = torch.Generator().manual_seed(0)
+    blocks = [torch.randint(-20, 30, (n, 4), generator=generator).half() for n in (1000, 1, 0, 2345)]
+    for block in blocks:
+        block[:, 3] = 7  # a constant column
+    monkeypatch.setattr(model_module, "STATISTICS_CHUNK_ROWS", 333)  # several chunks per block
+    mean, std = column_mean_std(blocks)
+    stacked = torch.cat(blocks).double()
+    expected_std = stacked.std(dim=0).float()
+    expected_std[3] = 1.0  # constant columns are only centered
+    assert torch.allclose(mean, stacked.mean(dim=0).float(), rtol=0, atol=1e-6)
+    assert torch.allclose(std, expected_std, rtol=1e-6, atol=0)
+    assert mean.dtype == std.dtype == torch.float32
+
+    no_mean, no_std = column_mean_std([torch.zeros(0, 3)])  # no rows (e.g. a relation without edges)
+    assert torch.equal(no_mean, torch.zeros(3)) and torch.equal(no_std, torch.ones(3))
+    one_mean, one_std = column_mean_std([torch.tensor([[2.0, 5.0]])])  # one row: no spread
+    assert torch.equal(one_mean, torch.tensor([2.0, 5.0])) and torch.equal(one_std, torch.ones(2))

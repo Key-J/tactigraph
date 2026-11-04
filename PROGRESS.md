@@ -26,6 +26,8 @@ After the milestone:
   (2026-11-03); tuning to do
 - [x] G2 branches and H2, Forcing vs. Random: 3 seeds each with max + EMA
   (2026-11-03)
+- [x] Learning curve, stage 1: G1 and B2 at 30k and 300k training puzzles
+  (2026-11-03)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -33,6 +35,66 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-03: memory-mapped graph caches (`--mmap-graphs`), for caches larger than memory
+
+- **What:** `run.py --mmap-graphs` loads the graph caches memory-mapped
+  instead of reading them into memory (`load_or_build_graphs(..., mmap=True)`,
+  `PuzzleGraphs(path, mmap=True)`), and `--graph-cache-dir DIR` keeps the
+  caches in another folder. The tensors stay in the cache files; the operating
+  system reads in what each batch needs and keeps recently used pages in its
+  file cache, which the loader workers share. Batches are identical to an
+  in-memory load (tested, also through forked workers), so results don't
+  change. README → Graphs has the commands.
+- **Why:** G2's cache at `--train-size 300000` is 15.9 GB, plus 1.5 GB of
+  validation graphs, too large to read into memory next to a training run on
+  every machine.
+- **`feature_statistics`** (the input standardization) no longer stacks every
+  row in float32, which would have needed about 30 GB for G2 at 300k:
+  `model.column_mean_std` accumulates the moments chunk by chunk in float64.
+  It agrees with the old values to float32 rounding (tested), so earlier runs
+  are unaffected beyond rounding.
+- **Linux only, for now.** It relies on `DataLoader` workers being forked, as
+  on Linux (WSL included). On macOS and Windows the workers are spawned and
+  receive the dataset pickled, which would copy the whole mapped cache into
+  memory, so a mapped dataset raises an error there instead. **If you want to
+  run large caches on macOS or Windows, feel free to implement a compatible
+  version**, e.g. have each worker map the files itself from their paths on
+  first access instead of receiving mapped tensors (see "Caches larger than
+  memory" in `tactigraph/graphs.py`). Without `--mmap-graphs` nothing changes
+  on any system.
+- **Next:** G2 Forcing at 300k training puzzles, one seed
+  (`g2-aggrmax-ema-n300k_seed0`); its cache is built.
+- **Checked on the real cache** (CPU only): the 300k + 30k G2 graphs load
+  mapped in 6 s, the statistics take 14 s, and the 4 loader workers deliver
+  about 28–36 batches per second, about ten times what training consumes.
+- Tests: a mapped cache gives the same graphs, batches (forked workers) and
+  statistics as an in-memory one and refuses to be pickled; the streamed
+  statistics equal those of all rows stacked; the new options leave run names
+  unchanged. The whole suite passes (83 tests).
+
+### 2026-11-03: learning curve, stage 1: the GNN is data-limited, B2 much less
+
+`--train-size N` trains on the first N puzzles of the training split's fixed
+shuffle, so samples are nested and the validation subsample stays the same;
+run names get `-n30k`, `-n300k`. Validation RMSE on the 30k subsample, G1 with
+max + EMA, B2 with its tuned settings:
+
+| training puzzles | B2 (3 seeds) | G1 | G1's lead |
+|---|---|---|---|
+| 30k | 287.3 ± 0.3 | 268.2 (1 seed) | 19.1 |
+| 100k | 281.2 ± 0.1 | 246.0 ± 1.0 (3 seeds) | 35.2 |
+| 300k | 276.3 ± 0.3 | 228.8 (1 seed) | 47.5 |
+
+- G1 gains 17–22 points per tripling of the data, B2 only 5–6, so the graph
+  model's lead grows with data. One G1 seed per size is enough here: the
+  seed-to-seed spread is about 1 point.
+- G1 at 300k (228.8) is within 1.3 points of fine-tuned B3 at 100k (227.5)
+  and ahead of G2 at 100k (232.5). Its best epoch was 34; early stopping
+  ended it at epoch 39 (of at most 40), after about 2.5 h. It predicts 26.6
+  too low on average (bias −26.6, against −8.3 at 100k).
+- The proposal retrains every model at the larger size if the models look
+  data-limited. Which models to retrain at 300k is open for the team.
 
 ### 2026-11-03: milestone report updated with all 21 runs; the band figure follows it
 

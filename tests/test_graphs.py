@@ -523,6 +523,49 @@ def test_cache_built_in_parts(tmp_path, monkeypatch):
     assert stats["node"][0].shape == (dataset[0][PIECE].x.size(1),)
 
 
+def test_memory_mapped_cache_reads_exactly_the_same(tmp_path, monkeypatch):
+    """A memory-mapped cache gives the same graphs, batches (forked workers) and statistics as an in-memory one."""
+    import pickle
+
+    import pandas as pd
+    from torch_geometric.loader import DataLoader
+
+    import tactigraph.graphs as graphs_module
+    from tactigraph.graphs import load_or_build_graphs
+    from tactigraph.model import feature_statistics
+
+    monkeypatch.setattr(graphs_module, "CACHE_PART_SIZE", 2)
+    torch.ones(1_000_000).sum()  # start the OpenMP thread pool first, as a training process would have
+    rows = pd.DataFrame([FIG1, CASTLING, EN_PASSANT, PROMOTION, mirror_row({**FIG1, "PuzzleId": "fig1b"})])
+    in_memory = load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path)
+    mapped = load_or_build_graphs(rows, "test", "g2", cache_dir=tmp_path, mmap=True)
+    assert all(part.mapped for part in mapped.parts) and not any(part.mapped for part in in_memory.parts)
+    assert mapped.puzzle_ids == in_memory.puzzle_ids
+    for i in range(len(rows)):
+        assert_same_graph(mapped[i], in_memory[i])
+    loaders = [DataLoader(d, batch_size=2, num_workers=2, multiprocessing_context="fork") for d in (mapped, in_memory)]
+    for batch_mapped, batch_in_memory in zip(*loaders, strict=True):
+        assert_same_graph(batch_mapped, batch_in_memory)
+
+    # The statistics agree with each other and with stacking every row in float32 (the former method).
+    stats_mapped, stats_in_memory = feature_statistics(mapped), feature_statistics(in_memory)
+    blocks = [part._data for part in in_memory.parts]
+    stacked = {"node": torch.cat([b[PIECE].x.float() for b in blocks])}
+    stacked.update({et: torch.cat([b[et].edge_attr.float() for b in blocks]) for et in EDGE_TYPES})
+    for key, values in stacked.items():
+        assert torch.equal(stats_mapped[key][0], stats_in_memory[key][0])
+        assert torch.equal(stats_mapped[key][1], stats_in_memory[key][1])
+        old_std = values.std(dim=0)
+        assert torch.allclose(stats_mapped[key][0], values.mean(dim=0), rtol=1e-5, atol=1e-6), key
+        assert torch.allclose(stats_mapped[key][1], torch.where(old_std > 1e-6, old_std, 1.0), rtol=1e-5), key
+
+    # Spawned workers would receive the dataset pickled: refused when mapped, unchanged otherwise.
+    with pytest.raises(RuntimeError, match="forked"):
+        pickle.dumps(mapped)
+    restored = pickle.loads(pickle.dumps(in_memory.parts[0]))
+    assert_same_graph(restored[1], in_memory[1])
+
+
 def test_failed_cache_part_raises_and_leaves_no_cache(tmp_path, monkeypatch):
     """If building a part fails (in its child process), loading raises and no part or manifest is left."""
     import pandas as pd
