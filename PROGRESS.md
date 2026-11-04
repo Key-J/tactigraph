@@ -36,6 +36,27 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-04: the report's figures come from run.py
+
+- `run.py --analyze` now also draws the milestone report's two results
+  figures as PDFs at their printed size: `results/analysis/report_results.pdf`
+  (validation RMSE against training-set size, and by rating band) and
+  `report_g2_vs_b3.pdf` (G2 minus B3 RMSE by theme at 100k and 300k, and the
+  two 300k models' per-puzzle errors, with their correlation and the RMSE of
+  their average). The second needs the two 300k prediction files, so it is
+  redrawn only where they are. New functions in `tactigraph/evaluate.py`:
+  `plot_results_overview`, `plot_model_comparison`, `spread_labels`,
+  `theme_label`.
+- `run.py --data` draws the rating histograms at the report's width and also
+  writes `results/data_rating_histograms.pdf` (the report's Fig. 1).
+- Every figure keeps one color per model: G2 blue, B3 orange, G1 green, B2
+  yellow (`REPORT_FIGURE_MODELS`; `BAND_FIGURE_MODELS` reordered to match).
+- Milestone report (Overleaf): results shown as figures, exact values in the
+  appendix, and corrections from a full fact-check against `results/` and the
+  code.
+- Tests: label spreading, theme names, both report figures; the whole suite
+  passes (89 tests).
+
 ### 2026-11-04: G2 and fine-tuned B3 at 300k; B3's learning rate tuned
 
 **Validation RMSE at 300k training puzzles** (30k subsample, one seed each,

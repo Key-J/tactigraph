@@ -45,12 +45,16 @@ from tactigraph.data import (
     summarize_splits,
 )
 from tactigraph.evaluate import (
+    align_predictions,
     breakdown_table,
     incomplete_models,
     keep_unscored_columns,
     keep_unscored_rows,
     plot_band_rmse,
+    plot_model_comparison,
     plot_predicted_vs_true,
+    plot_results_overview,
+    read_predictions,
     run_family,
     score_ensembles,
     score_run,
@@ -79,14 +83,26 @@ ARCH_VARIANTS = {
 EMA_DECAY = 0.999
 
 # Models in the band figure of --analyze (val_band_rmse.png), with their legend
-# labels: the milestone runs (relations combined by max, weight averaging),
-# the same four models as the figure in the milestone report.
+# labels: the milestone runs (relations combined by max, weight averaging).
+# The order sets the colors, the same as in the report figures below.
 BAND_FIGURE_MODELS = {
-    "b2": "B2",
-    "g1-aggrmax-ema": "G1",
     "g2-aggrmax-ema": "G2",
     "b3-ema": "B3",
+    "g1-aggrmax-ema": "G1",
+    "b2": "B2",
 }
+# The report's figures (--analyze, results/analysis/report_*.pdf): models in
+# color order with (short, legend) labels, and the pair compared by theme and
+# per puzzle (bars at 100k, circles and the error scatter at 300k).
+REPORT_FIGURE_MODELS = {
+    "g2-aggrmax-ema": ("G2", "G2 (Forcing)"),
+    "b3-ema": ("B3", "B3 (fine-tuned)"),
+    "g1-aggrmax-ema": ("G1", "G1"),
+    "b2": ("B2", "B2"),
+}
+REPORT_PAIR = ("g2-aggrmax-ema", "b3-ema")
+REPORT_PAIR_NAMES = ("G2", "B3")
+REPORT_PAIR_MORE_DATA = ("g2-aggrmax-ema-n300k", "b3-ema-n300k")
 RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
@@ -304,7 +320,8 @@ def prepare_data(workers: int) -> None:
     summary = summarize_splits(puzzles)
     print(summary.to_string())
     summary.to_csv(RESULTS_DIR / "data_split_sizes.csv")
-    plot_rating_histograms(puzzles, RESULTS_DIR / "data_rating_histograms.png")
+    figure = plot_rating_histograms(puzzles, RESULTS_DIR / "data_rating_histograms.png")
+    figure.savefig(RESULTS_DIR / "data_rating_histograms.pdf", facecolor="white")  # vector, for the report
     print(f"split sizes and rating histograms -> {RESULTS_DIR}")
 
 
@@ -1029,9 +1046,14 @@ def analyze_validation(workers: int) -> None:
       and ``val_by_themes.csv`` (themes with at least 200 puzzles): the number
       of puzzles and each model's RMSE and bias per group;
     * ``val_band_rmse.png`` (RMSE by rating band for the models in
-      ``BAND_FIGURE_MODELS``, as in the milestone report) and
-      ``val_pred_vs_true.png`` (predicted against true rating for B2 and G1,
-      seed 0).
+      ``BAND_FIGURE_MODELS``) and ``val_pred_vs_true.png`` (predicted
+      against true rating for B2 and G1, seed 0);
+    * the report's figures, at their printed size: ``report_results.pdf``
+      (learning curve and RMSE by rating band for ``REPORT_FIGURE_MODELS``,
+      from ``metrics_val_summary.csv``, so run ``--evaluate`` first) and
+      ``report_g2_vs_b3.pdf`` (``REPORT_PAIR``'s RMSE difference by theme,
+      and the per-puzzle errors of ``REPORT_PAIR_MORE_DATA``, which needs
+      those two runs' seed-0 prediction files here).
 
     Like ``evaluate_all``, this updates the shared tables instead of
     rewriting them: the columns of models with prediction files here are
@@ -1069,6 +1091,20 @@ def analyze_validation(workers: int) -> None:
         plot_predicted_vs_true(val, seed0, ANALYSIS_DIR / "val_pred_vs_true.png")
     else:
         print("val_pred_vs_true.png left as it is: it needs b2_seed0.csv and g1_seed0.csv here")
+    summary = _recorded_table("metrics_val_summary.csv")
+    if summary is not None:
+        plot_results_overview(summary.set_index("run"), tables["band"], REPORT_FIGURE_MODELS,
+                              ANALYSIS_DIR / "report_results.pdf")
+    pair_files = [PREDS_DIR / f"{family}_seed0.csv" for family in REPORT_PAIR_MORE_DATA]
+    if all(path.exists() for path in pair_files):
+        errors = []
+        for path in pair_files:  # prediction minus rating, puzzle by puzzle
+            y_true, y_pred = align_predictions(read_predictions(path), val)
+            errors.append(y_pred - y_true)
+        plot_model_comparison(tables["themes"], REPORT_PAIR, errors, REPORT_PAIR_NAMES,
+                              pair_more_data=REPORT_PAIR_MORE_DATA, path=ANALYSIS_DIR / "report_g2_vs_b3.pdf")
+    else:
+        print(f"report_g2_vs_b3.pdf left as it is: it needs {', '.join(path.name for path in pair_files)} here")
     print(tables["band"].round(1).to_string())
     print(f"analysis tables and figures -> {ANALYSIS_DIR}")
 

@@ -495,13 +495,15 @@ def plot_rating_histograms(
 ):
     """Plot the rating distribution before and after the filters.
 
-    Left: all puzzles against the ones the filters keep, as counts. Right: the
+    (a) All puzzles against the ones the filters keep, as counts. (b) The
     kept older puzzles against the kept new ones (the primary test set), as
-    shares of each set, since the sets differ in size.
+    shares of each set, since the sets differ in size. Drawn at the report's
+    text width (5.5 inches), so it prints at its natural size.
 
     Args:
         table: Puzzle table from ``load_puzzles``.
-        path: Where to save the figure; ``None`` does not save it.
+        path: Where to save the figure (PNG or PDF, from the suffix); ``None`` does
+            not save it.
         max_rd: Largest rating deviation to keep.
         min_plays: Smallest number of attempts to keep.
 
@@ -525,28 +527,32 @@ def plot_rating_histograms(
         """The same histogram as a percentage of the selected puzzles."""
         return 100 * count(mask) / mask.sum()
 
-    label = f"rating deviation ≤ {max_rd}" + (f", plays ≥ {min_plays}" if min_plays else "")
-    fig, (left, right) = plt.subplots(1, 2, figsize=(11, 3.8), facecolor=surface, layout="constrained")
-    everything = np.ones(len(table), dtype=bool)
-    left.stairs(count(everything) / 1000, edges, fill=True, color=gray, label=f"all puzzles ({len(table):,})")
-    left.stairs(count(kept) / 1000, edges, fill=True, color=blue, label=f"{label} ({kept.sum():,})")
-    left.set_title("All puzzles and the ones the filter keeps", loc="left", color=ink, fontsize=11)
-    left.set_ylabel(f"thousand puzzles per {bin_width} rating points", color=muted)
-    for mask, color, name in ((kept & ~is_new, blue, "older puzzles"), (kept & is_new, orange, "new puzzles")):
-        right.stairs(share(mask), edges, color=color, linewidth=2, label=f"{name} ({mask.sum():,})")
-    right.set_title("Kept puzzles: older and new", loc="left", color=ink, fontsize=11)
-    right.set_ylabel(f"% of the set per {bin_width} rating points", color=muted)
-    for ax in (left, right):
-        ax.set_facecolor(surface)
-        ax.set_xlabel("puzzle rating", color=muted)
-        ax.set_xlim(edges[0], edges[-1])
-        ax.set_ylim(bottom=0)
-        ax.grid(axis="y", color=grid, linewidth=1)
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right", "left"]].set_visible(False)
-        ax.spines["bottom"].set_color(gray)
-        ax.tick_params(colors=muted, length=0)
-        ax.legend(frameon=False, labelcolor=muted)
-    if path is not None:
-        fig.savefig(path, dpi=200, facecolor=surface)
+    label = f"RD ≤ {max_rd}" + (f", plays ≥ {min_plays}" if min_plays else "")
+    style = {"font.family": "DejaVu Sans", "font.size": 7.5, "axes.labelsize": 7.5, "xtick.labelsize": 7,
+             "ytick.labelsize": 7, "legend.fontsize": 7, "axes.linewidth": 0.6, "pdf.fonttype": 42}
+    with plt.rc_context(style):  # drawn at the report's text width, so it needs no rescaling
+        fig, (left, right) = plt.subplots(1, 2, figsize=(5.5, 1.95), facecolor=surface, layout="constrained")
+        everything = np.ones(len(table), dtype=bool)
+        left.stairs(count(everything) / 1000, edges, fill=True, color=gray, label=f"all puzzles ({len(table):,})")
+        left.stairs(count(kept) / 1000, edges, fill=True, color=blue, label=f"{label} ({kept.sum():,})")
+        left.set_ylabel(f"thousand puzzles per {bin_width} points", color=muted)
+        for mask, color, name in ((kept & ~is_new, blue, "older, kept"), (kept & is_new, orange, "new, kept")):
+            right.stairs(share(mask), edges, color=color, linewidth=1.3, label=f"{name} ({mask.sum():,})")
+        right.set_ylabel(f"% of the set per {bin_width} points", color=muted)
+        for ax, letter in ((left, "a"), (right, "b")):
+            ax.set_facecolor(surface)
+            ax.set_xlabel("puzzle rating", color=muted)
+            ax.set_xlim(edges[0], edges[-1])
+            ax.set_ylim(bottom=0)
+            ax.grid(axis="y", color=grid, linewidth=0.5)
+            ax.set_axisbelow(True)
+            ax.spines[["top", "right"]].set_visible(False)
+            for spine in ("left", "bottom"):
+                ax.spines[spine].set_color(gray)
+            ax.tick_params(colors="#898781", length=0, pad=2)
+            ax.legend(frameon=False, loc="upper right", handlelength=1.4, labelcolor=ink)
+            ax.text(-0.02, 1.04, f"({letter})", transform=ax.transAxes, fontsize=8, fontweight="bold",
+                    color=ink, ha="right", va="bottom")
+        if path is not None:
+            fig.savefig(path, dpi=300, facecolor=surface)
     return fig

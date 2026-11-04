@@ -33,7 +33,11 @@ label-uncertainty numbers reported next to the results.
 Error analysis (``run.py --analyze``): ``breakdown_table`` compares the
 models' RMSE across groups of puzzles (rating band, solution length, the
 solver's color, Lichess themes), averaging each model's seeds, and
-``plot_band_rmse`` and ``plot_predicted_vs_true`` draw the figures.
+``plot_band_rmse`` and ``plot_predicted_vs_true`` draw the figures. The
+report's figures are drawn at their printed size as PDFs:
+``plot_results_overview`` (learning curve and RMSE by rating band) and
+``plot_model_comparison`` (two models' RMSE by theme and their per-puzzle
+errors).
 """
 
 import re
@@ -41,6 +45,8 @@ from pathlib import Path
 
 import chess
 import matplotlib.pyplot as plt
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.ticker import MultipleLocator
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
@@ -569,4 +575,246 @@ def plot_predicted_vs_true(puzzles: pd.DataFrame, prediction_paths: dict, path=N
         _style(ax)
     if path is not None:
         fig.savefig(path, dpi=200, facecolor=_SURFACE)
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Report figures (``run.py --analyze``): drawn at the printed width of the
+# report (the NeurIPS text width) with small type, saved as vector PDFs. A
+# model keeps one color in every figure: the i-th entry of ``models`` gets
+# ``SERIES_COLORS[i]`` and ``_MARKERS[i]``; text stays in the ink colors.
+
+REPORT_WIDTH = 5.5  # inches
+_FAINT, _AXIS = "#898781", "#c3c2b7"
+_MARKERS = ("o", "s", "D", "^")
+_BLUES = ("#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b")  # one-hue ramp
+_REPORT_RC = {
+    "font.family": "DejaVu Sans",
+    "font.size": 7.5,
+    "axes.labelsize": 7.5,
+    "axes.labelcolor": _MUTED,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "legend.fontsize": 7,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.5,
+    "pdf.fonttype": 42,  # embed TrueType text, so the PDF stays searchable
+}
+# Training-set sizes of the learning curve: run-family suffix -> puzzles.
+LEARNING_CURVE_SIZES = {"-n30k": 30_000, "": 100_000, "-n300k": 300_000}
+
+
+def _report_axes(ax, grid_axis: str = "y") -> None:
+    """Hairline grid behind the data, bottom and left axes only, no tick marks."""
+    ax.set_facecolor(_SURFACE)
+    ax.grid(axis=grid_axis, color=_GRID, linewidth=0.5)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    for spine in ("left", "bottom"):
+        ax.spines[spine].set_color(_AXIS)
+    ax.tick_params(length=0, pad=2, colors=_FAINT)
+
+
+def _panel_label(ax, letter: str, x: float = -0.02) -> None:
+    """Write ``(a)``, ``(b)`` above the top-left corner of a panel (``x`` in axes fractions)."""
+    ax.text(x, 1.04, f"({letter})", transform=ax.transAxes, fontsize=8, fontweight="bold",
+            color=_INK, ha="right", va="bottom")
+
+
+def spread_labels(values, min_gap: float) -> np.ndarray:
+    """Move label positions apart until neighbors are at least ``min_gap`` apart.
+
+    Used for direct labels at the ends of lines that finish close together.
+    Labels keep their order; a cluster that had to be spread is centered on
+    its original mean, so the labels stay next to their lines.
+
+    Args:
+        values: The labels' natural positions (e.g. the lines' last values).
+        min_gap: Smallest allowed distance between neighboring labels.
+
+    Returns:
+        The new positions, in the order of ``values``.
+    """
+    values = np.asarray(values, dtype=float)
+    order = np.argsort(values)
+    placed = values[order].copy()
+    clusters = [[i] for i in range(len(placed))]
+    merged = True
+    while merged:  # merge clusters that would overlap, then lay each one out around its mean
+        merged = False
+        for k in range(len(clusters) - 1):
+            a, b = clusters[k], clusters[k + 1]
+            top_a = placed[a].mean() + (len(a) - 1) * min_gap / 2
+            bottom_b = placed[b].mean() - (len(b) - 1) * min_gap / 2
+            if bottom_b - top_a < min_gap:
+                clusters[k] = a + b
+                del clusters[k + 1]
+                merged = True
+                break
+        positions = []
+        for cluster in clusters:
+            center = values[order][cluster].mean()
+            positions.extend(center + (np.arange(len(cluster)) - (len(cluster) - 1) / 2) * min_gap)
+        placed = np.array(positions)
+    result = np.empty_like(placed)
+    result[order] = placed
+    return result
+
+
+def plot_results_overview(summary: pd.DataFrame, band_table: pd.DataFrame, models: dict, path=None):
+    """Two panels: (a) validation RMSE against training-set size, (b) RMSE by rating band.
+
+    Args:
+        summary: ``metrics_val_summary.csv`` indexed by run family (column
+            ``rmse_mean``). The same model at another training size is the
+            family with a suffix from ``LEARNING_CURVE_SIZES`` (``b2-n30k``);
+            sizes a model was not run at are skipped.
+        band_table: ``breakdown_table(..., by="band")``, indexed by band.
+        models: Run family at the default size -> ``(short label, legend
+            label)``, e.g. ``{"g2-aggrmax-ema": ("G2", "G2 (Forcing)")}``; at
+            most four, in color order.
+        path: Where to save (the format follows the suffix); ``None`` does
+            not save.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    with plt.rc_context(_REPORT_RC):
+        fig, (curve, bands) = plt.subplots(1, 2, figsize=(REPORT_WIDTH, 2.15), facecolor=_SURFACE,
+                                           layout="constrained", gridspec_kw={"width_ratios": [1, 1.7]})
+        ends = []
+        for (family, (short, label)), color, marker in zip(models.items(), SERIES_COLORS, _MARKERS):
+            sizes = [(n, family + suffix) for suffix, n in LEARNING_CURVE_SIZES.items() if family + suffix in summary.index]
+            if sizes:
+                xs = [n for n, _ in sizes]
+                ys = [summary.loc[run, "rmse_mean"] for _, run in sizes]
+                curve.plot(xs, ys, color=color, marker=marker, markersize=4.5, markeredgecolor=_SURFACE,
+                           markeredgewidth=0.6, zorder=3)
+                ends.append((xs[-1], ys[-1], short))
+            if f"rmse_{family}" in band_table.columns:
+                bands.plot(np.arange(len(band_table)), band_table[f"rmse_{family}"], color=color, marker=marker,
+                           markersize=4.5, markeredgecolor=_SURFACE, markeredgewidth=0.6, label=label, zorder=3)
+        curve.set_xscale("log")
+        curve.set_xticks(list(LEARNING_CURVE_SIZES.values()), [f"{n // 1000}k" for n in LEARNING_CURVE_SIZES.values()])
+        curve.minorticks_off()
+        curve.set_xlim(min(LEARNING_CURVE_SIZES.values()) * 0.8, max(LEARNING_CURVE_SIZES.values()) * 1.75)
+        low, high = curve.get_ylim()
+        curve.set_ylim(low - 0.06 * (high - low), high)
+        label_y = spread_labels([y for _, y, _ in ends], min_gap=0.075 * (high - low))
+        for (x, y, short), y_label in zip(ends, label_y):
+            curve.text(x * 1.12, y_label, f"{short} {y:.1f}", va="center", ha="left", fontsize=7, color=_INK)
+        curve.set_xlabel("training puzzles")
+        curve.set_ylabel("validation RMSE")
+        names = ["≥" + band.rstrip("+") if band.endswith("+") else band.replace("-", "–") for band in band_table.index]
+        bands.set_xticks(np.arange(len(band_table)), [f"{name}\n{n:,}" for name, n in zip(names, band_table["n"])],
+                         fontsize=5.9)
+        bands.set_xlabel("rating band (puzzles in the validation subsample)")
+        bands.set_ylabel("validation RMSE")
+        for ax, letter in ((curve, "a"), (bands, "b")):
+            _report_axes(ax)
+            _panel_label(ax, letter)
+        fig.legend(*bands.get_legend_handles_labels(), loc="outside upper center", ncols=len(models),
+                   frameon=False, handlelength=2.2, columnspacing=1.6, labelcolor=_INK)
+        if path is not None:
+            fig.savefig(path, facecolor=_SURFACE)
+    return fig
+
+
+def theme_label(tag: str) -> str:
+    """A Lichess theme tag in words: ``mateIn2`` -> ``mate in 2``, ``backRankMate`` -> ``back-rank mate``.
+
+    Args:
+        tag: A theme as Lichess spells it.
+
+    Returns:
+        The theme in lower-case words (a few names written out as chess
+        players say them).
+    """
+    special = {
+        "backRankMate": "back-rank mate", "oneMove": "one-move puzzle", "long": "long puzzle",
+        "veryLong": "very long puzzle", "operaMate": "Opera mate", "pillsburysMate": "Pillsbury's mate",
+        "mate": "mate (any)", "masterVsMaster": "master vs. master",
+    }
+    return special.get(tag, re.sub(r"(?<=[a-z])(?=[A-Z0-9])", " ", tag).lower())
+
+
+def plot_model_comparison(theme_table: pd.DataFrame, pair: tuple, errors: tuple, names: tuple,
+                          pair_more_data=None, per_side: int = 9, path=None):
+    """Two panels comparing two models: (a) RMSE difference by theme, (b) per-puzzle errors.
+
+    Args:
+        theme_table: ``breakdown_table(..., by="themes")``, indexed by theme.
+        pair: The two run families compared by the bars, e.g.
+            ``("g2-aggrmax-ema", "b3-ema")``: bars show the first's RMSE
+            minus the second's.
+        errors: Two arrays of prediction minus rating on the same puzzles
+            (for panel b), in the order of ``pair``.
+        names: Short names of the two models, e.g. ``("G2", "B3")``; they take
+            ``SERIES_COLORS[0]`` and ``SERIES_COLORS[1]``.
+        pair_more_data: Optional second pair (e.g. the same models at 300k),
+            drawn as open circles on the same themes.
+        per_side: How many themes to show where each model leads most.
+        path: Where to save; ``None`` does not save.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    first, second = names
+    difference = theme_table[f"rmse_{pair[0]}"] - theme_table[f"rmse_{pair[1]}"]
+    order = difference.sort_values().index
+    shown = list(order[:per_side]) + list(order[-per_side:])
+    with plt.rc_context(_REPORT_RC):
+        fig, (themes, scatter) = plt.subplots(1, 2, figsize=(REPORT_WIDTH, 2.75), facecolor=_SURFACE,
+                                              layout="constrained", gridspec_kw={"width_ratios": [1.25, 1]})
+        y = np.arange(len(shown))[::-1]
+        values = difference[shown].to_numpy()
+        themes.barh(y, values, color=[SERIES_COLORS[0] if v < 0 else SERIES_COLORS[1] for v in values],
+                    height=0.68, zorder=2)
+        if pair_more_data is not None:
+            more = (theme_table[f"rmse_{pair_more_data[0]}"] - theme_table[f"rmse_{pair_more_data[1]}"])[shown]
+            themes.scatter(more, y, s=13, facecolor=_SURFACE, edgecolor=_INK, linewidth=0.7, zorder=3)
+        themes.axvline(0, color=_AXIS, linewidth=0.8, zorder=1)
+        labels = [f"{theme_label(t)}  ({n:,})" for t, n in zip(shown, theme_table.loc[shown, "n"])]
+        themes.set_yticks(y, labels)
+        themes.set_xlabel(f"RMSE of {first} minus RMSE of {second}")
+        themes.xaxis.set_major_locator(MultipleLocator(25))
+        themes.set_ylim(y[-1] - 0.7, y[0] + 1.7)
+        left, right = themes.get_xlim()
+        themes.text(left, y[0] + 1.1, f"{first} better", color=_MUTED, fontsize=7, ha="left", va="center")
+        themes.text(right, y[0] + 1.1, f"{second} better", color=_MUTED, fontsize=7, ha="right", va="center")
+        _report_axes(themes, grid_axis="x")
+        themes.spines["left"].set_visible(False)
+        themes.tick_params(axis="y", colors=_MUTED)
+
+        error_a, error_b = (np.asarray(e, dtype=float) for e in errors)
+        limit = 800
+        ramp = LinearSegmentedColormap.from_list("blues", _BLUES)
+        cells = scatter.hexbin(error_b, error_a, gridsize=34, extent=(-limit, limit, -limit, limit), bins="log",
+                               mincnt=1, cmap=ramp, linewidths=0.15, edgecolors=_SURFACE, zorder=2)
+        scatter.plot([-limit, limit], [-limit, limit], color=_MUTED, linewidth=0.7, linestyle=(0, (3, 2)), zorder=3)
+        rmse = lambda e: float(np.sqrt(np.mean(e**2)))  # noqa: E731
+        note = (f"correlation {np.corrcoef(error_a, error_b)[0, 1]:.2f}\n"
+                f"RMSE: {first} {rmse(error_a):.1f}, {second} {rmse(error_b):.1f}\n"
+                f"average of both {rmse((error_a + error_b) / 2):.1f}")
+        scatter.text(-0.95 * limit, 0.93 * limit, note, ha="left", va="top", fontsize=6.8, color=_INK,
+                     linespacing=1.35, zorder=4,
+                     bbox={"boxstyle": "round,pad=0.3", "facecolor": _SURFACE, "edgecolor": "none", "alpha": 0.88})
+        scatter.set_xlim(-limit, limit)
+        scatter.set_ylim(-limit, limit)
+        scatter.set_aspect("equal")
+        ticks = [-limit, -limit // 2, 0, limit // 2, limit]
+        scatter.set_xticks(ticks)
+        scatter.set_yticks(ticks)
+        scatter.set_xlabel(f"{second} error (prediction − rating)")
+        scatter.set_ylabel(f"{first} error")
+        _report_axes(scatter, grid_axis="both")
+        scatter.grid(False)
+        bar = plt.colorbar(cells, ax=scatter, shrink=0.62, pad=0.02, aspect=18)
+        bar.outline.set_visible(False)
+        bar.ax.tick_params(length=0, labelsize=6.3, colors=_FAINT)
+        bar.set_label("puzzles per cell", fontsize=6.5, color=_MUTED)
+        _panel_label(themes, "a", x=-0.55)  # left of the theme names
+        _panel_label(scatter, "b")
+        if path is not None:
+            fig.savefig(path, facecolor=_SURFACE)
     return fig

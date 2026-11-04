@@ -196,3 +196,66 @@ def test_band_figure_uses_given_legend_labels():
     fig = plot_band_rmse(band, ["b2", "g1-aggrmax-ema"], labels={"g1-aggrmax-ema": "G1"})
     legend = [text.get_text() for text in fig.axes[0].get_legend().get_texts()]
     assert legend == ["B2", "G1"]
+
+
+def test_spread_labels_keeps_order_and_minimum_gap():
+    """Close label positions are pushed apart around their mean; distant ones stay put."""
+    from tactigraph.evaluate import spread_labels
+
+    placed = spread_labels([213.0, 276.3, 214.7, 228.8], min_gap=6.0)
+    assert placed[1] == 276.3 and placed[3] == 228.8  # far from every other label
+    assert placed[2] - placed[0] == pytest.approx(6.0)  # 213.0 and 214.7 pushed apart, order kept
+    assert (placed[0] + placed[2]) / 2 == pytest.approx((213.0 + 214.7) / 2)
+    assert spread_labels([], min_gap=1.0).size == 0
+
+
+def test_theme_labels_read_as_words():
+    """Lichess's camel-case theme tags become words."""
+    from tactigraph.evaluate import theme_label
+
+    assert theme_label("mateIn2") == "mate in 2"
+    assert theme_label("backRankMate") == "back-rank mate"
+    assert theme_label("quietMove") == "quiet move"
+    assert theme_label("zugzwang") == "zugzwang"
+
+
+def test_results_overview_draws_every_size_and_band(tmp_path):
+    """The learning curve uses the sizes a model was run at; the band panel draws every model given."""
+    from tactigraph.evaluate import plot_results_overview
+
+    summary = pd.DataFrame(
+        {"rmse_mean": [287.3, 281.2, 276.3, 246.0, 228.8]},
+        index=pd.Index(["b2-n30k", "b2", "b2-n300k", "g1", "g1-n300k"], name="run"),
+    )
+    band = pd.DataFrame(
+        {"n": [400, 9000, 300], "rmse_b2": [370.0, 230.0, 570.0], "rmse_g1": [300.0, 210.0, 520.0]},
+        index=pd.Index(["400-800", "1200-1600", "2400+"], name="band"),
+    )
+    models = {"g1": ("G1", "G1 (solution line)"), "b2": ("B2", "B2")}
+    fig = plot_results_overview(summary, band, models, tmp_path / "overview.pdf")
+    curve, bands = fig.axes[:2]
+    assert [len(line.get_xdata()) for line in curve.get_lines()] == [2, 3]  # G1 at 100k and 300k, B2 at all three
+    assert {text.get_text() for text in curve.texts} >= {"G1 228.8", "B2 276.3"}
+    assert len(bands.get_lines()) == 2
+    assert bands.get_xticklabels()[-1].get_text().startswith("≥2400")
+    assert (tmp_path / "overview.pdf").stat().st_size > 0
+
+
+def test_model_comparison_shows_both_sides(tmp_path):
+    """The theme panel shows the themes where each model leads most, the first model's leads on top."""
+    from tactigraph.evaluate import plot_model_comparison
+
+    themes = pd.DataFrame(
+        {"n": [500, 400, 300, 250, 220, 210], "rmse_a": [200.0, 210, 230, 240, 260, 300],
+         "rmse_b": [220.0, 215, 229, 230, 240, 250], "rmse_a2": [190.0, 200, 220, 235, 250, 280],
+         "rmse_b2": [215.0, 210, 221, 228, 235, 240]},
+        index=pd.Index(["mateIn2", "fork", "pin", "skewer", "quietMove", "zugzwang"], name="themes"),
+    )
+    rng = np.random.default_rng(0)
+    errors = (rng.normal(0, 200, 1000), rng.normal(0, 200, 1000))
+    fig = plot_model_comparison(themes, ("a", "b"), errors, ("A", "B"), pair_more_data=("a2", "b2"),
+                                per_side=2, path=tmp_path / "pair.pdf")
+    labels = [label.get_text().split("  ")[0] for label in fig.axes[0].get_yticklabels()]
+    # differences a - b: mateIn2 -20, fork -5, pin +1, skewer +10, quietMove +20, zugzwang +50
+    assert labels == ["mate in 2", "fork", "quiet move", "zugzwang"]
+    assert (tmp_path / "pair.pdf").stat().st_size > 0
