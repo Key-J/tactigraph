@@ -45,7 +45,8 @@ Architecture variants (``run.py --arch``; the defaults are the proposal's
 model):
 
 * ``relation_aggr``: how the per-relation messages are combined, ``"sum"``
-  (default, eq. (1)), ``"mean"`` or ``"max"``.
+  (default, the proposal's eq. (1)), ``"mean"`` or ``"max"`` (the milestone
+  report's runs use ``"max"``).
 * ``conv``: ``"transformer"`` (default) or ``"gatv2"``, a GATv2 attention per
   relation (edge features in the attention scores only).
 * ``jumping_knowledge``: pool the concatenation of every layer's piece
@@ -161,8 +162,8 @@ class RelationalTransformerLayer(nn.Module):
         dropout: Dropout rate on the update (and inside the feed-forward block).
         feed_forward: Add the feed-forward block.
         relation_aggr: How the relations' messages are combined: ``"sum"``
-            (eq. (1)), ``"mean"`` or ``"max"``.
-        conv: ``"transformer"`` (``TransformerConv``, eq. (1)) or
+            (the proposal's eq. (1)), ``"mean"`` or ``"max"``.
+        conv: ``"transformer"`` (``TransformerConv``, the proposal's eq. (1)) or
             ``"gatv2"`` (``GATv2Conv``, an architecture variant).
     """
 

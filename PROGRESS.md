@@ -22,12 +22,13 @@ After the milestone:
 - [x] H1, G1 without rule edges (3 seeds, 2026-11-02)
 - [x] Error analysis on validation: bands, solution length, themes, solver
   color (2026-11-02)
-- [ ] B3, Maia-2 + GRU, fine-tuned and from scratch: 3 seeds each with EMA
-  (2026-11-03); tuning to do
+- [x] B3, Maia-2 + GRU, fine-tuned and from scratch: 3 seeds each with EMA
+  (2026-11-03); learning rate tuned (2026-11-04)
 - [x] G2 branches and H2, Forcing vs. Random: 3 seeds each with max + EMA
   (2026-11-03)
 - [x] Learning curve, stage 1: G1 and B2 at 30k and 300k training puzzles
-  (2026-11-03)
+  (2026-11-03); G2 Forcing and fine-tuned B3 at 300k, one seed each
+  (2026-11-04)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -35,6 +36,35 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-04: milestone report restructured and checked again
+
+- **The report now follows its questions.** Section 1 asks five questions:
+  does the solution help, do graphs beat summaries, do rule edges help (H1),
+  do branches help and does it matter which (H2), and how close we come to
+  the pretrained B3, also with more data. Section 4 defines every model and
+  control before Table 2. Section 5 holds the metrics, the tuning and the two
+  changes made after the search (max over relations, weight averaging).
+  Section 6 answers the questions in order; 6.4 gives the evidence for the
+  two changes.
+- **Checks.** Four independent reviews: the order in which things are
+  introduced, every number against `results/`, every method description
+  against the code, and the figures and claims. They found no wrong numbers.
+  The wording fixes are in the report.
+- **The low bias comes mainly with weight averaging.** Without averaging, G1
+  (max) has a bias of −1.5 and B3 from scratch −1.7 (one run). With it, they
+  have −8.3 and −48.1. Fine-tuned B3 is at −44.8 even without it (one run).
+  At 300k (one run each, all averaged): B3 −53.0, G1 −26.6, G2 −19.8. The
+  cause is not found yet. Separately, every model over-predicts the puzzles
+  rated below 1,200 and under-predicts those above 1,600
+  (`results/analysis/val_by_band.csv`).
+- **README:** steps 4 and 5 now give the commands of the report's runs
+  (`--arch aggrmax --ema` for the GNNs, `--ema` for B3). The commands without
+  these flags give the runs with summed relations and no weight averaging.
+- **Label noise with the frozen splits,** as the report uses it: 7,864 pairs
+  of identical kept puzzles differ by 133 points RMS, about 94 per rating.
+  The 2026-10-12 entry's 6,662 pairs, 130 and 92 were measured on the
+  provisional splits.
 
 ### 2026-11-04: the report's figures come from run.py
 
