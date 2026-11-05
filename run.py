@@ -89,6 +89,7 @@ ARCH_VARIANTS = {
     "aggrmax": {"relation_aggr": "max"},
     "gatv2": {"conv": "gatv2"},
     "jk": {"jumping_knowledge": True},
+    "homogeneous": {"conv": "homogeneous"},  # one attention over all relations (relation type as an edge feature)
 }
 # Decay of the weight average that --ema keeps (tactigraph.train.WeightAverage):
 # about the last 1,000 optimizer steps, 1.3 epochs of the 100k sample at batch size 128.
@@ -215,7 +216,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         choices=list(ARCH_VARIANTS),
         help=(
             "GNN architecture variant: aggrmean / aggrmax = mean / max instead of sum over relations, "
-            "gatv2 = GATv2 attention per relation, jk = jumping-knowledge readout"
+            "gatv2 = GATv2 attention per relation, jk = jumping-knowledge readout, "
+            "homogeneous = one attention over all relations, the relation type as an edge feature"
         ),
     )
     parser.add_argument(

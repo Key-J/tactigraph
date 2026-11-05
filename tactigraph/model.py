@@ -48,7 +48,11 @@ model):
   (default, the proposal's eq. (1)), ``"mean"`` or ``"max"`` (the milestone
   report's runs use ``"max"``).
 * ``conv``: ``"transformer"`` (default) or ``"gatv2"``, a GATv2 attention per
-  relation (edge features in the attention scores only).
+  relation (edge features in the attention scores only), or
+  ``"homogeneous"``: one ``TransformerConv`` over all edges at once, the
+  relation type becoming part of the edge features (``merge_relations``), so
+  a piece attends over all its neighbors in one softmax instead of one per
+  relation (``relation_aggr`` then has no effect).
 * ``jumping_knowledge``: pool the concatenation of every layer's piece
   embeddings (projected back to the hidden width) instead of only the last
   layer's.
@@ -140,6 +144,38 @@ def column_mean_std(blocks: list) -> tuple:
     return mean.float(), torch.where(std > 1e-6, std, torch.ones_like(std)).float()
 
 
+# Width of the merged edge features of conv="homogeneous": the relation's
+# one-hot, then its own features padded with zeros to the widest relation's.
+MERGED_EDGE_DIM = len(EDGE_TYPES) + max(EDGE_DIMS.values())
+
+
+def merge_relations(edge_index_dict: dict, edge_attr_dict: dict) -> tuple:
+    """Merge every relation into one edge set, the relation type becoming part of the edge features.
+
+    Used by ``conv="homogeneous"``: one attention over all of a piece's
+    neighbors, as if the graph had a single edge type.
+
+    Args:
+        edge_index_dict: ``edge_type -> edge_index`` for the relations in
+            ``EDGE_TYPES``.
+        edge_attr_dict: ``edge_type -> edge_attr`` (already standardized).
+
+    Returns:
+        ``(edge_index [2, E], edge_attr [E, MERGED_EDGE_DIM])``: the edges of
+        all relations in ``EDGE_TYPES`` order; each edge's features are the
+        one-hot of its relation followed by its own features, zero-padded.
+    """
+    width = max(EDGE_DIMS.values())
+    indices, attrs = [], []
+    for i, edge_type in enumerate(EDGE_TYPES):
+        index, attr = edge_index_dict[edge_type], edge_attr_dict[edge_type]
+        one_hot = torch.zeros(index.size(1), len(EDGE_TYPES), device=attr.device, dtype=attr.dtype)
+        one_hot[:, i] = 1.0
+        indices.append(index)
+        attrs.append(torch.cat([one_hot, F.pad(attr, (0, width - attr.size(1)))], dim=1))
+    return torch.cat(indices, dim=1), torch.cat(attrs)
+
+
 # How the position vectors are made (TactiGraphGNN's position_input).
 POSITION_INPUTS = ("graph", "hybrid", "maia")
 # Width of Maia-2's position embedding (data["position"].maia; see tactigraph.hybrid).
@@ -194,8 +230,10 @@ class RelationalTransformerLayer(nn.Module):
         feed_forward: Add the feed-forward block.
         relation_aggr: How the relations' messages are combined: ``"sum"``
             (the proposal's eq. (1)), ``"mean"`` or ``"max"``.
-        conv: ``"transformer"`` (``TransformerConv``, the proposal's eq. (1)) or
-            ``"gatv2"`` (``GATv2Conv``, an architecture variant).
+        conv: ``"transformer"`` (``TransformerConv``, the proposal's eq. (1)),
+            ``"gatv2"`` (``GATv2Conv``, an architecture variant) or
+            ``"homogeneous"`` (one ``TransformerConv`` over the merged
+            relations, see ``merge_relations``; ``relation_aggr`` is unused).
     """
 
     def __init__(
@@ -210,7 +248,7 @@ class RelationalTransformerLayer(nn.Module):
         super().__init__()
         if hidden % heads:
             raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
-        if relation_aggr not in ("sum", "mean", "max") or conv not in ("transformer", "gatv2"):
+        if relation_aggr not in ("sum", "mean", "max") or conv not in ("transformer", "gatv2", "homogeneous"):
             raise ValueError(f"unknown relation_aggr {relation_aggr!r} or conv {conv!r}")
 
         def make_conv(edge_type):
@@ -223,7 +261,15 @@ class RelationalTransformerLayer(nn.Module):
                 hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], root_weight=False
             )
 
-        self.conv = HeteroConv({edge_type: make_conv(edge_type) for edge_type in EDGE_TYPES}, aggr=relation_aggr)
+        self.homogeneous = conv == "homogeneous"
+        if self.homogeneous:  # one attention over the merged relations
+            self.conv = TransformerConv(
+                hidden, hidden // heads, heads=heads, edge_dim=MERGED_EDGE_DIM, root_weight=False
+            )
+        else:
+            self.conv = HeteroConv(
+                {edge_type: make_conv(edge_type) for edge_type in EDGE_TYPES}, aggr=relation_aggr
+            )
         self.root = nn.Linear(hidden, hidden)  # W0, shared across relations
         self.norm = nn.LayerNorm(hidden)
         self.dropout = nn.Dropout(dropout)
@@ -246,7 +292,10 @@ class RelationalTransformerLayer(nn.Module):
         Returns:
             The new embeddings, same shape as ``h``.
         """
-        messages = self.conv({PIECE: h}, edge_index_dict, edge_attr_dict=edge_attr_dict)[PIECE]
+        if self.homogeneous:
+            messages = self.conv(h, *merge_relations(edge_index_dict, edge_attr_dict))
+        else:
+            messages = self.conv({PIECE: h}, edge_index_dict, edge_attr_dict=edge_attr_dict)[PIECE]
         h = self.norm(h + self.dropout(F.relu(self.root(h) + messages)))
         if self.feed_forward is not None:
             h = self.feed_forward_norm(h + self.dropout(self.feed_forward(h)))

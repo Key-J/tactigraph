@@ -185,3 +185,10 @@ def test_build_gnn_keeps_every_option_of_the_settings():
     old = {key: value for key, value in run.GNN_SETTINGS.items() if key not in ("masked_features", "position_input")}
     plain = run.build_gnn(old)  # settings saved before these options existed
     assert plain.position_input == "graph" and plain.node_mask.eq(1).all()
+
+
+def test_homogeneous_architecture_is_named_like_the_others():
+    """--arch homogeneous sets conv and names the run g1-homogeneous-ema_seed0."""
+    args = run.parse_args(["--model", "gnn", "--graph", "g1", "--arch", "homogeneous", "--ema"])
+    assert run.get_run_name(args) == "g1-homogeneous-ema_seed0"
+    assert run.ARCH_VARIANTS["homogeneous"] == {"conv": "homogeneous"}

@@ -160,3 +160,42 @@ def test_column_statistics_match_stacking_every_row(monkeypatch):
     assert torch.equal(no_mean, torch.zeros(3)) and torch.equal(no_std, torch.ones(3))
     one_mean, one_std = column_mean_std([torch.tensor([[2.0, 5.0]])])  # one row: no spread
     assert torch.equal(one_mean, torch.tensor([2.0, 5.0])) and torch.equal(one_std, torch.ones(2))
+
+
+def test_merged_relations_are_the_exact_union_with_their_types():
+    """On Fig. 1's G1 graph: every relation's edges appear once, in EDGE_TYPES order, each with its
+    relation's one-hot and its own features (zero-padded to 9)."""
+    from test_graphs import FIG1
+
+    from tactigraph.graphs import EDGE_TYPES, puzzle_to_graph
+    from tactigraph.model import MERGED_EDGE_DIM, merge_relations
+
+    graph = puzzle_to_graph(FIG1, "g1")
+    index_dict = {et: graph[et].edge_index for et in EDGE_TYPES}
+    attr_dict = {et: graph[et].edge_attr for et in EDGE_TYPES}
+    index, attr = merge_relations(index_dict, attr_dict)
+    assert MERGED_EDGE_DIM == 10 + 9
+    assert index.size(1) == sum(index_dict[et].size(1) for et in EDGE_TYPES) == attr.size(0)
+    start = 0
+    for i, edge_type in enumerate(EDGE_TYPES):
+        n, width = index_dict[edge_type].size(1), attr_dict[edge_type].size(1)
+        block = slice(start, start + n)
+        assert torch.equal(index[:, block], index_dict[edge_type]), edge_type
+        assert torch.equal(attr[block, :10], torch.nn.functional.one_hot(torch.full((n,), i), 10).float()), edge_type
+        assert torch.equal(attr[block, 10 : 10 + width], attr_dict[edge_type]), edge_type
+        assert attr[block, 10 + width :].abs().sum() == 0, edge_type
+        start += n
+    assert any(index_dict[et].size(1) > 0 for et in EDGE_TYPES[:3])  # Fig. 1 has rule edges to merge
+
+
+def test_homogeneous_variant_trains_with_fewer_parameters():
+    """One attention over all relations: one rating per graph, gradients flow, far fewer parameters."""
+    batch = next(iter(DataLoader([make_dummy_graph("g2", seed=i) for i in range(4)], batch_size=4)))
+    torch.manual_seed(0)
+    model = TactiGraphGNN(hidden=32, num_layers=2, heads=4, target_mean=1500, target_sd=400, conv="homogeneous")
+    out = model(batch)
+    assert out.shape == (4,) and torch.isfinite(out).all()
+    out.sum().backward()
+    assert model.layers[0].conv.lin_query.weight.grad is not None
+    hetero = TactiGraphGNN(hidden=32, num_layers=2, heads=4)
+    assert count_parameters(model) < count_parameters(hetero)
