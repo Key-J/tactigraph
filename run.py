@@ -303,6 +303,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--mmap-graphs and --graph-cache-dir apply to --model gnn and --graphs")
     if args.position_input != "graph" and (args.model != "gnn" or args.tune or args.mmap_graphs):
         parser.error("--position-input applies to training runs of --model gnn (not to --tune or --mmap-graphs)")
+    if args.branches != "forcing" and args.graph != "g2":
+        # otherwise ignored, and the run would be named (and overwrite) the plain G0/G1 run
+        parser.error("--branches applies to --graph g2")
     if args.ablation and not (args.model == "gnn" or args.graphs):
         parser.error("--ablation applies to --model gnn and --graphs")
     if args.ablation and args.position_input == "maia":
@@ -483,7 +486,7 @@ def ablation_switches(ablation, branches: str = "forcing") -> dict:
 
     Args:
         ablation: ``None`` or an ``--ablation`` value (``ABLATIONS``).
-        branches: G2's branch policy, ``"forcing"`` or ``"random"``.
+        branches: G2's branch policy, ``"forcing"``, ``"random"`` or ``"allreplies"``.
 
     Returns:
         ``{"mobility": True, "with_rule_edges": ..., "branch_policy": ...}``

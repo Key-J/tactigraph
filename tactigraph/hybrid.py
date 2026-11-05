@@ -95,7 +95,7 @@ def position_boards(row, variant: str, branch_policy: str = "forcing") -> list:
     Args:
         row: A puzzle row (``PuzzleId``, ``FEN``, ``Moves``).
         variant: ``"g0"``, ``"g1"`` or ``"g2"``.
-        branch_policy: For G2, ``"forcing"`` or ``"random"``.
+        branch_policy: For G2, ``"forcing"``, ``"random"`` or ``"allreplies"``.
 
     Returns:
         List of ``chess.Board``, one per position node, each with White to move.
@@ -165,7 +165,7 @@ def build_position_embeddings(
         rows: Puzzles (``PuzzleId``, ``FEN``, ``Moves``), in the order of the
             graph cache they go with.
         variant: Graph variant.
-        branch_policy: For G2, ``"forcing"`` or ``"random"``.
+        branch_policy: For G2, ``"forcing"``, ``"random"`` or ``"allreplies"``.
         processes: Worker processes for encoding boards.
         device: Where the backbone runs (default: CUDA if available).
 
@@ -251,7 +251,7 @@ def load_or_build_position_embeddings(
         rows: The sample's puzzles, in the order of its graph cache.
         split: Split name (part of the cache name).
         variant: Graph variant.
-        branch_policy: For G2, ``"forcing"`` or ``"random"``.
+        branch_policy: For G2, ``"forcing"``, ``"random"`` or ``"allreplies"``.
         processes: Worker processes when building.
         cache_dir: Root cache folder.
 

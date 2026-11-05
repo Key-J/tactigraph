@@ -192,3 +192,12 @@ def test_homogeneous_architecture_is_named_like_the_others():
     args = run.parse_args(["--model", "gnn", "--graph", "g1", "--arch", "homogeneous", "--ema"])
     assert run.get_run_name(args) == "g1-homogeneous-ema_seed0"
     assert run.ARCH_VARIANTS["homogeneous"] == {"conv": "homogeneous"}
+
+
+def test_branch_policies_need_g2():
+    """A branch policy without --graph g2 would be ignored and overwrite the plain G1 run: refused."""
+    for policy in ("random", "allreplies"):
+        with pytest.raises(SystemExit):
+            run.parse_args(["--model", "gnn", "--branches", policy])  # --graph defaults to g1
+        args = run.parse_args(["--model", "gnn", "--graph", "g2", "--branches", policy, "--arch", "aggrmax", "--ema"])
+        assert run.get_run_name(args) == f"g2-{policy}-aggrmax-ema_seed0"

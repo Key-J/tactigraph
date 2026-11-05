@@ -1517,8 +1517,9 @@ def graph_cache_path(
     The folder name holds the dataset revision, the split version and the
     builder version, so graphs built from other data or by older code are
     never reused; the file name holds the variant, the ablation switches
-    (``_nomob``, ``_norule``), the branch policy of G2 graphs (``_random``
-    when it is not the default Forcing), the split and the sample size.
+    (``_nomob``, ``_norule``), the branch policy of G2 graphs (``_random`` or
+    ``_allreplies`` when it is not the default Forcing), the split and the
+    sample size.
 
     Args:
         split: Split name, e.g. ``"train"``.
