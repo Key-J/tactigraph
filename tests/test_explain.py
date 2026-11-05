@@ -77,3 +77,42 @@ def test_shap_values_rank_the_informative_feature_first():
     table = shap_importance(booster, X)
     assert table.loc[0, "feature"] == "signal"
     assert table.loc[0, "mean_abs"] > 100 > table.loc[1, "mean_abs"]
+
+
+def test_reliance_runs_every_condition_on_a_move_probability_model():
+    """Blanking the move relations also drops their Maia-2 rows, so every condition runs; the extra
+    condition sets the probabilities to their training mean."""
+    from tactigraph.explain import NO_MOVE_MAIA_CONDITION
+    from tactigraph.hybrid import WithMoveProbabilities
+
+    graphs = [make_dummy_graph("g2", seed=i) for i in range(6)]
+    counts = [int(g["piece", "move", "piece"].edge_index.size(1)) for g in graphs]
+    offsets = torch.zeros(7, dtype=torch.long)
+    offsets[1:] = torch.tensor(counts).cumsum(0)
+    table = {"log_probs": -torch.rand(sum(counts), 3), "offsets": offsets, "puzzle_ids": [g.puzzle_id for g in graphs]}
+    dataset = WithMoveProbabilities(graphs, table)
+    model = TactiGraphGNN(hidden=16, num_layers=1, heads=2, move_maia_levels=3,
+                          move_maia_stats=(torch.full((3,), -0.5), torch.ones(3)))
+    result = relation_reliance(model, dataset)
+    assert list(result["condition"]) == list(RELATION_CONDITIONS) + [NO_MOVE_MAIA_CONDITION]
+    assert np.isfinite(result["rmse"]).all()
+
+
+def test_feature_statistics_unwraps_nested_wrappers():
+    """Both Maia-2 wrappers at once still give the statistics of the underlying graphs."""
+    from tactigraph.graphs import load_or_build_graphs  # noqa: F401  (the real caches are not needed here)
+    from tactigraph.model import feature_statistics
+
+    class Base(list):
+        pass
+
+    base = Base()
+    base._data = next(iter(DataLoader([make_dummy_graph("g1", seed=i) for i in range(3)], batch_size=3)))
+
+    class Wrap:
+        def __init__(self, graphs):
+            self.graphs = graphs
+
+    stats_direct = feature_statistics(base)
+    stats_nested = feature_statistics(Wrap(Wrap(base)))
+    assert torch.equal(stats_direct["node"][0], stats_nested["node"][0])

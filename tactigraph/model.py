@@ -64,6 +64,13 @@ position (``data["position"].maia``, from ``tactigraph.hybrid``); ``"maia"``
 uses the projection alone and has no piece message passing (the control for
 the hybrid).
 
+Move probabilities (``move_maia_levels``; ``run.py --move-maia``): the
+``move`` edges and their reverses get extra features, Maia-2's log-probability
+of the move at each of a few skill levels (``data[...].maia``, from
+``tactigraph.hybrid.WithMoveProbabilities``), standardized with training
+statistics and appended to the move edges' own features, so attention and
+messages along a move see how likely a human is to play it.
+
 Input ablations (``run.py --ablation nomob | nodeg | notime``):
 ``masked_features`` names node-feature groups of ``NODE_FEATURES`` (e.g.
 ``("degree",)``) whose columns are set to zero after standardization, so the
@@ -176,6 +183,10 @@ def merge_relations(edge_index_dict: dict, edge_attr_dict: dict) -> tuple:
     return torch.cat(indices, dim=1), torch.cat(attrs)
 
 
+# The relations that carry Maia-2's move probabilities (move_maia_levels).
+MOVE_RELATIONS = ((PIECE, "move", PIECE), (PIECE, "rev_move", PIECE))
+
+
 # How the position vectors are made (TactiGraphGNN's position_input).
 POSITION_INPUTS = ("graph", "hybrid", "maia")
 # Width of Maia-2's position embedding (data["position"].maia; see tactigraph.hybrid).
@@ -195,14 +206,16 @@ def feature_statistics(graphs) -> dict:
     Args:
         graphs: A ``tactigraph.graphs.PuzzleGraphs`` or ``PuzzleGraphParts``
             dataset (collated, possibly in compact storage), or a dataset
-            wrapping one as ``.graphs`` (``tactigraph.hybrid.WithPositionEmbeddings``).
+            wrapping one as ``.graphs`` (``tactigraph.hybrid.WithPositionEmbeddings``,
+            ``WithMoveProbabilities``, or both).
 
     Returns:
         Dict with ``"node"`` -> ``(mean [NODE_DIM], std [NODE_DIM])`` and one
         ``edge_type`` -> ``(mean [d], std [d])`` per relation in
         ``EDGE_TYPES``.
     """
-    graphs = getattr(graphs, "graphs", graphs)  # unwrap WithPositionEmbeddings
+    while hasattr(graphs, "graphs"):  # unwrap WithPositionEmbeddings / WithMoveProbabilities (possibly both)
+        graphs = graphs.graphs
     # every graph's tensors (a cache saved in parts has one block per part)
     blocks = [part._data for part in getattr(graphs, "parts", [graphs])]
     stats = {"node": column_mean_std([data[PIECE].x for data in blocks])}
@@ -234,6 +247,8 @@ class RelationalTransformerLayer(nn.Module):
             ``"gatv2"`` (``GATv2Conv``, an architecture variant) or
             ``"homogeneous"`` (one ``TransformerConv`` over the merged
             relations, see ``merge_relations``; ``relation_aggr`` is unused).
+        extra_edge_dims: Extra edge-feature columns per relation (e.g. the
+            move probabilities on ``MOVE_RELATIONS``); not for ``"homogeneous"``.
     """
 
     def __init__(
@@ -244,8 +259,12 @@ class RelationalTransformerLayer(nn.Module):
         feed_forward: bool = False,
         relation_aggr: str = "sum",
         conv: str = "transformer",
+        extra_edge_dims: dict | None = None,
     ):
         super().__init__()
+        extra_edge_dims = extra_edge_dims or {}
+        if extra_edge_dims and conv == "homogeneous":
+            raise ValueError("extra edge features are not supported with conv='homogeneous'")
         if hidden % heads:
             raise ValueError(f"hidden ({hidden}) must be divisible by heads ({heads})")
         if relation_aggr not in ("sum", "mean", "max") or conv not in ("transformer", "gatv2", "homogeneous"):
@@ -253,13 +272,10 @@ class RelationalTransformerLayer(nn.Module):
 
         def make_conv(edge_type):
             """One relation's convolution, writing ``heads`` x ``hidden // heads`` features."""
+            edge_dim = EDGE_DIMS[edge_type] + extra_edge_dims.get(edge_type, 0)
             if conv == "gatv2":
-                return GATv2Conv(
-                    hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], add_self_loops=False
-                )
-            return TransformerConv(
-                hidden, hidden // heads, heads=heads, edge_dim=EDGE_DIMS[edge_type], root_weight=False
-            )
+                return GATv2Conv(hidden, hidden // heads, heads=heads, edge_dim=edge_dim, add_self_loops=False)
+            return TransformerConv(hidden, hidden // heads, heads=heads, edge_dim=edge_dim, root_weight=False)
 
         self.homogeneous = conv == "homogeneous"
         if self.homogeneous:  # one attention over the merged relations
@@ -360,10 +376,17 @@ class TactiGraphGNN(nn.Module):
             message passing, so the piece encoder and layers are not built).
             The last two need ``data["position"].maia`` on every graph.
         position_dim: Width of the Maia-2 embedding (``MAIA_EMBEDDING_DIM``).
+        move_maia_levels: Number of Maia-2 move-probability columns appended
+            to the move edges' features (0, the default, appends none). The
+            graphs must then carry ``data[...].maia`` on ``MOVE_RELATIONS``.
+        move_maia_stats: ``(mean, std)`` tensors [move_maia_levels] of the
+            training log-probabilities, for standardization; ``None`` when the
+            weights come from a checkpoint (which holds them).
 
     Raises:
         ValueError: If ``masked_features`` names a group not in
-            ``NODE_FEATURES``, or for an unknown ``position_input``.
+            ``NODE_FEATURES``, for an unknown ``position_input``, or for move
+            probabilities with ``position_input="maia"`` or ``conv="homogeneous"``.
     """
 
     def __init__(
@@ -382,8 +405,17 @@ class TactiGraphGNN(nn.Module):
         masked_features: tuple = (),
         position_input: str = "graph",
         position_dim: int = MAIA_EMBEDDING_DIM,
+        move_maia_levels: int = 0,
+        move_maia_stats: tuple | None = None,
     ):
         super().__init__()
+        if move_maia_levels and (position_input == "maia" or conv == "homogeneous"):
+            raise ValueError("move probabilities need piece message passing with per-relation convolutions")
+        self.move_maia_levels = move_maia_levels
+        if move_maia_levels:  # standardization of the appended log-probabilities (saved with the weights)
+            mean, std = move_maia_stats if move_maia_stats is not None else (None, None)
+            self.register_buffer("move_maia_mean", torch.zeros(move_maia_levels) if mean is None else mean.float())
+            self.register_buffer("move_maia_std", torch.ones(move_maia_levels) if std is None else std.float())
         if position_input not in POSITION_INPUTS:
             raise ValueError(f"position_input must be one of {POSITION_INPUTS}, got {position_input!r}")
         self.position_input = position_input
@@ -414,7 +446,10 @@ class TactiGraphGNN(nn.Module):
         uses_graph = position_input != "maia"
         self.encoder = nn.Linear(NODE_DIM, hidden) if uses_graph else None
         self.layers = nn.ModuleList(
-            RelationalTransformerLayer(hidden, heads, dropout, feed_forward, relation_aggr, conv)
+            RelationalTransformerLayer(
+                hidden, heads, dropout, feed_forward, relation_aggr, conv,
+                extra_edge_dims={edge_type: move_maia_levels for edge_type in MOVE_RELATIONS} if move_maia_levels else None,
+            )
             for _ in range(num_layers if uses_graph else 0)
         )
         # Jumping knowledge: the readout sees every layer's embedding (the input
@@ -476,6 +511,10 @@ class TactiGraphGNN(nn.Module):
             / getattr(self, f"{_buffer_name(edge_type)}_std")
             for edge_type in EDGE_TYPES
         }
+        if self.move_maia_levels:  # append the standardized move probabilities to the move edges' features
+            for edge_type in MOVE_RELATIONS:
+                maia = (batch[edge_type].maia.float() - self.move_maia_mean) / self.move_maia_std
+                edge_attr_dict[edge_type] = torch.cat([edge_attr_dict[edge_type], maia], dim=1)
         h = self.encoder(x)
         layer_outputs = [h]
         for layer in self.layers:

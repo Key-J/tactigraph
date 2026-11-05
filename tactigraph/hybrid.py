@@ -52,6 +52,13 @@ goes in; a move that strong players find and weaker players miss gets a
 higher probability at 1900 than at 1100. B3 uses the same probability at one
 level (its move surprise is minus the log of it over all moves).
 
+``WithMoveProbabilities`` attaches them to a graph's ``move`` edges and their
+reverses as ``data["piece", "move", "piece"].maia`` (float [moves, levels]),
+which ``TactiGraphGNN(move_maia_levels=...)`` appends to those edges' features
+(``run.py --move-maia``). Move edges are built in the order of the positions
+they lead to, the order of the table, and reverse edges are the same edges
+flipped, so row i belongs to edge i of both.
+
 Caches
 ------
 Embeddings are computed once per sample (about 20 positions per G2 puzzle,
@@ -76,7 +83,7 @@ import torch
 from tqdm.auto import tqdm
 
 from tactigraph.data import LABEL_REVISION, SPLIT_VERSION
-from tactigraph.graphs import BRANCH_POLICIES, BUILDER_VERSION, GRAPH_VARIANTS, POSITION, graph_positions
+from tactigraph.graphs import BRANCH_POLICIES, BUILDER_VERSION, GRAPH_VARIANTS, PIECE, POSITION, graph_positions
 from tactigraph.maia import (
     ELO_DICT,
     MOVE_INDEX,
@@ -98,6 +105,11 @@ EMBEDDING_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "maia_p
 CHUNK_PUZZLES = 1_000
 # Positions per forward pass of the backbone.
 EMBED_BATCH = 1_024
+# The move relation and its reverse (same edge order), which carry the move probabilities.
+MOVE_EDGE = (PIECE, "move", PIECE)
+REV_MOVE_EDGE = (PIECE, "rev_move", PIECE)
+# Version of the move-probability content (separate from EMBEDDING_VERSION).
+MOVE_PROBABILITY_VERSION = 1
 # Skill levels (Elo) at which move_log_probabilities asks Maia-2 about each move.
 SKILL_LEVELS = (1100, 1500, 1900)
 MOVE_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "maia_moves"
@@ -388,7 +400,7 @@ def build_move_probabilities(
         "levels": tuple(levels),
         "variant": variant,
         "branch_policy": branch_policy,
-        "version": EMBEDDING_VERSION,
+        "version": MOVE_PROBABILITY_VERSION,
     }
 
 
@@ -423,7 +435,7 @@ def load_or_build_move_probabilities(
     """
     folder = (
         Path(cache_dir)
-        / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{EMBEDDING_VERSION}"
+        / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{MOVE_PROBABILITY_VERSION}"
         f"_levels{'-'.join(str(level) for level in levels)}"
     )
     policy = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
@@ -535,4 +547,55 @@ class WithPositionEmbeddings(torch.utils.data.Dataset):
                 f"puzzle {data.puzzle_id}: {data[POSITION].num_nodes} position nodes, {end - start} embeddings"
             )
         data[POSITION].maia = self.embeddings[start:end]
+        return data
+
+
+class WithMoveProbabilities(torch.utils.data.Dataset):
+    """A graph dataset whose move edges also carry Maia-2's log-probability of each move.
+
+    Item i is graph i of ``graphs`` with ``data[MOVE_EDGE].maia`` and
+    ``data[REV_MOVE_EDGE].maia`` (float32 [moves, levels], the same rows: reverse
+    edges are the move edges flipped, in the same order) set from ``table``.
+    Every item is checked: the puzzle ID must equal ``table["puzzle_ids"][i]``
+    and the number of move edges the number of cached moves, otherwise
+    ``RuntimeError``. PyG's ``DataLoader`` batches the rows with their edges.
+
+    Args:
+        graphs: A graph dataset (``PuzzleGraphs``, ``PuzzleGraphParts``, or a
+            wrapper of one).
+        table: The dict of ``load_or_build_move_probabilities`` for the same
+            puzzles, variant and branch policy, in the same order.
+
+    Attributes:
+        graphs: The wrapped dataset (``feature_statistics`` reads it).
+
+    Raises:
+        ValueError: If the dataset and the table hold different numbers of puzzles.
+    """
+
+    def __init__(self, graphs, table: dict):
+        if len(graphs) != len(table["puzzle_ids"]):
+            raise ValueError(f"{len(graphs)} graphs but {len(table['puzzle_ids'])} puzzles with move probabilities")
+        self.graphs = graphs
+        self.log_probs = table["log_probs"].float()
+        self.offsets = table["offsets"]
+        self.puzzle_ids = table["puzzle_ids"]
+
+    def __len__(self) -> int:
+        """Number of graphs."""
+        return len(self.graphs)
+
+    def __getitem__(self, idx: int):
+        """Graph ``idx`` with the move probabilities on its move edges (after the alignment checks)."""
+        data = self.graphs[idx]
+        if data.puzzle_id != self.puzzle_ids[idx]:
+            raise RuntimeError(f"graph {idx} is puzzle {data.puzzle_id}, move probabilities are for {self.puzzle_ids[idx]}")
+        start, end = int(self.offsets[idx]), int(self.offsets[idx + 1])
+        if data[MOVE_EDGE].edge_index.size(1) != end - start:
+            raise RuntimeError(
+                f"puzzle {data.puzzle_id}: {data[MOVE_EDGE].edge_index.size(1)} move edges, {end - start} probabilities"
+            )
+        rows = self.log_probs[start:end]
+        data[MOVE_EDGE].maia = rows
+        data[REV_MOVE_EDGE].maia = rows.clone()
         return data

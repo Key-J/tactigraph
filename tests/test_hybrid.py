@@ -228,3 +228,100 @@ def test_move_probabilities_equal_maia2s_own_inference():
         for column, elo in enumerate((1100, 1500, 1900)):
             theirs, _ = inference_each(backbone, prepared, board.fen(), elo, elo)  # mirrors Black itself
             assert ours[edge, column].item() == pytest.approx(theirs[move], abs=1e-4), (child, elo)
+
+
+# ---------------------------------------------------------------------------
+# Move probabilities on the move edges (WithMoveProbabilities, --move-maia)
+# ---------------------------------------------------------------------------
+
+
+def _move_table(graphs: list, levels: int = 3) -> dict:
+    """A synthetic move table: graph i's move edge j holds (i, j, -1)."""
+    counts = [int(g["piece", "move", "piece"].edge_index.size(1)) for g in graphs]
+    offsets = torch.zeros(len(counts) + 1, dtype=torch.long)
+    offsets[1:] = torch.tensor(counts).cumsum(0)
+    rows = [torch.tensor([[float(i), float(j), -1.0][:levels] for j in range(c)]).reshape(c, levels) for i, c in enumerate(counts)]
+    return {"log_probs": torch.cat(rows), "offsets": offsets, "puzzle_ids": [g.puzzle_id for g in graphs]}
+
+
+@needs_weights
+def test_fig1_move_edges_carry_their_own_moves_probabilities():
+    """Identify edges by their decoded squares and positions: Qg8+ (e6 -> g8 from s_0) carries 45%/84% at
+    1100/1900, the alternative Nf7+ (h6 -> f7 from s_0) 32%/11% (the 2026-10-12 check); reverses match."""
+    from tactigraph.hybrid import MOVE_EDGE, REV_MOVE_EDGE, WithMoveProbabilities, build_move_probabilities
+
+    graph = puzzle_to_graph(FIG1, "g2")
+    table = build_move_probabilities(pd.DataFrame([FIG1]), "g2", processes=1, device="cpu")
+    data = WithMoveProbabilities([graph], table)[0]
+    nodes = decode_nodes(data)
+    source, target = data[MOVE_EDGE].edge_index
+    probs = data[MOVE_EDGE].maia.exp()
+    found = {}
+    for k in range(source.numel()):
+        (pos_s, sq_s, _, _), (_, sq_t, _, _) = nodes[int(source[k])], nodes[int(target[k])]
+        found[(pos_s, chess.square_name(sq_s), chess.square_name(sq_t))] = probs[k]
+    assert found[(1, "e6", "g8")][[0, 2]].tolist() == pytest.approx([0.45, 0.84], abs=0.01)  # Qg8+
+    assert found[(1, "h6", "f7")][[0, 2]].tolist() == pytest.approx([0.32, 0.11], abs=0.01)  # Nf7+ (branch)
+    assert torch.equal(data[REV_MOVE_EDGE].edge_index, data[MOVE_EDGE].edge_index.flip(0))
+    assert torch.equal(data[REV_MOVE_EDGE].maia, data[MOVE_EDGE].maia)
+
+
+def test_move_probabilities_batch_with_their_edges():
+    """In a batch, every move edge's row belongs to its own graph and its own edge, in order."""
+    from tactigraph.hybrid import MOVE_EDGE, WithMoveProbabilities
+
+    graphs = [make_dummy_graph("g2", seed=i) for i in range(5)]
+    dataset = WithMoveProbabilities(graphs, _move_table(graphs))
+    batch = next(iter(DataLoader(dataset, batch_size=5)))
+    counts = [int(g[MOVE_EDGE].edge_index.size(1)) for g in graphs]
+    expected_graph = torch.repeat_interleave(torch.arange(5), torch.tensor(counts)).float()
+    expected_edge = torch.cat([torch.arange(c) for c in counts]).float()
+    assert torch.equal(batch[MOVE_EDGE].maia[:, 0], expected_graph)
+    assert torch.equal(batch[MOVE_EDGE].maia[:, 1], expected_edge)
+    assert batch[MOVE_EDGE].maia.size(0) == batch[MOVE_EDGE].edge_index.size(1)
+
+
+def test_move_wrapper_refuses_misaligned_tables():
+    """A wrong puzzle, a wrong move count or a wrong length raises."""
+    from tactigraph.hybrid import WithMoveProbabilities
+
+    graphs = [make_dummy_graph("g2", seed=i) for i in range(3)]
+    swapped = _move_table(graphs)
+    swapped["puzzle_ids"] = swapped["puzzle_ids"][::-1]
+    with pytest.raises(RuntimeError, match="move probabilities are for"):
+        WithMoveProbabilities(graphs, swapped)[0]
+    short = _move_table(graphs)
+    short["offsets"] = short["offsets"].clone()
+    short["offsets"][1] -= 1
+    with pytest.raises(RuntimeError, match="move edges"):
+        WithMoveProbabilities(graphs, short)[0]
+    with pytest.raises(ValueError):
+        WithMoveProbabilities(graphs[:2], _move_table(graphs))
+
+
+def test_move_probability_model_uses_them_and_leaves_the_default_alone():
+    """With move_maia_levels=3 the move convolutions read 12 edge columns and the probabilities change the
+    output; the default model is unchanged; combinations without per-relation message passing are refused."""
+    from tactigraph.hybrid import WithMoveProbabilities
+    from tactigraph.model import MOVE_RELATIONS, count_parameters
+
+    graphs = [make_dummy_graph("g2", seed=i) for i in range(4)]
+    batch = next(iter(DataLoader(WithMoveProbabilities(graphs, _move_table(graphs)), batch_size=4)))
+    torch.manual_seed(0)
+    model = TactiGraphGNN(hidden=32, num_layers=2, heads=4, dropout=0.0, move_maia_levels=3,
+                          move_maia_stats=(torch.zeros(3), torch.ones(3))).eval()
+    conv = model.layers[0].conv.convs
+    for edge_type in MOVE_RELATIONS:
+        assert conv[edge_type].lin_edge.weight.shape[1] == 9 + 3  # 9 move features + 3 probabilities
+    out = model(batch)
+    assert out.shape == (4,) and torch.isfinite(out).all()
+    out.sum().backward()
+    changed = batch.clone()
+    for edge_type in MOVE_RELATIONS:
+        changed[edge_type].maia = changed[edge_type].maia + 3.0
+    assert not torch.allclose(model(changed), out.detach())
+    assert count_parameters(TactiGraphGNN(hidden=128, num_layers=4, heads=4)) == 2_201_601
+    assert "move_maia_mean" not in TactiGraphGNN(hidden=16, num_layers=1, heads=2).state_dict()
+    for bad in ({"position_input": "maia"}, {"conv": "homogeneous"}):
+        with pytest.raises(ValueError):
+            TactiGraphGNN(hidden=16, num_layers=1, heads=2, move_maia_levels=3, **bad)

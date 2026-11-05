@@ -132,7 +132,7 @@ def test_feature_ablations_reach_the_model_settings(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None):
+    def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None, move_maia_stats=None):
         seen["settings"] = settings
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         return torch.nn.Linear(1, 1), pd.DataFrame({"epoch": [1], "val_rmse": [250.0]}), None
@@ -201,3 +201,44 @@ def test_branch_policies_need_g2():
             run.parse_args(["--model", "gnn", "--branches", policy])  # --graph defaults to g1
         args = run.parse_args(["--model", "gnn", "--graph", "g2", "--branches", policy, "--arch", "aggrmax", "--ema"])
         assert run.get_run_name(args) == f"g2-{policy}-aggrmax-ema_seed0"
+
+
+def test_move_maia_option_naming_refusals_and_settings(tmp_path, monkeypatch):
+    """--move-maia names runs -maiamoves, is refused where it cannot work, and reaches the model settings."""
+    import pandas as pd
+    import torch
+
+    import tactigraph.hybrid
+    import tactigraph.train
+
+    base = ["--model", "gnn", "--graph", "g2", "--arch", "aggrmax", "--ema", "--move-maia"]
+    assert run.get_run_name(run.parse_args(base)) == "g2-maiamoves-aggrmax-ema_seed0"
+    for extra in (["--position-input", "maia"], ["--tune"]):
+        with pytest.raises(SystemExit):
+            run.parse_args(base + extra)
+    with pytest.raises(SystemExit):
+        run.parse_args(["--model", "gnn", "--arch", "homogeneous", "--move-maia"])
+    with pytest.raises(SystemExit):
+        run.parse_args(["--model", "b2", "--move-maia"])
+    seen = {}
+    table = {"log_probs": torch.tensor([[-1.0, -2.0, -3.0], [-3.0, -2.0, -1.0]])}
+
+    def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None, move_maia_stats=None):
+        seen.update(settings=settings, stats=move_maia_stats, train=train_graphs)
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        return torch.nn.Linear(1, 1), pd.DataFrame({"epoch": [1]}), None
+
+    monkeypatch.setattr(run, "train_gnn", fake_train_gnn)
+    monkeypatch.setattr(run, "maia_move_tables", lambda args: (table, table))
+    monkeypatch.setattr(run, "load_graph_samples", lambda *a, **k: ("train graphs", "val graphs", None))
+    monkeypatch.setattr(tactigraph.hybrid, "WithMoveProbabilities", lambda graphs, table: ("wrapped", graphs))
+    monkeypatch.setattr(run, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    monkeypatch.setattr(run, "LOGS_DIR", tmp_path / "logs")
+    monkeypatch.setattr(tactigraph.train, "predict", lambda model, loader: pd.DataFrame())
+    args = run.parse_args(base)
+    run.run_gnn(args, run.get_run_name(args))
+    assert seen["settings"]["move_maia_levels"] == 3
+    assert seen["train"] == ("wrapped", "train graphs")
+    assert torch.allclose(seen["stats"][0], torch.tensor([-2.0, -2.0, -2.0]))
+    model = run.build_gnn(seen["settings"])  # a checkpoint's settings rebuild the same model shape
+    assert model.move_maia_levels == 3

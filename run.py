@@ -273,6 +273,14 @@ def parse_args(argv=None) -> argparse.Namespace:
             "maia = Maia-2's embedding only, no message passing (the hybrid's control)"
         ),
     )
+    parser.add_argument(
+        "--move-maia",
+        action="store_true",
+        help=(
+            "with --model gnn: add Maia-2's log-probability of each move at skill 1100/1500/1900 to the move "
+            "edges' features (tactigraph.hybrid); run names get -maiamoves"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
         "--workers",
@@ -308,6 +316,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--branches applies to --graph g2")
     if args.ablation and not (args.model == "gnn" or args.graphs):
         parser.error("--ablation applies to --model gnn and --graphs")
+    if args.move_maia and (args.model != "gnn" or args.tune or args.mmap_graphs):
+        parser.error("--move-maia applies to training runs of --model gnn (not to --tune or --mmap-graphs)")
+    if args.move_maia and (args.position_input == "maia" or args.arch == "homogeneous"):
+        parser.error("--move-maia needs piece message passing with per-relation convolutions")
     if args.ablation and args.position_input == "maia":
         parser.error("--ablation changes the piece graph, which --position-input maia does not use")
     return args
@@ -334,6 +346,8 @@ def get_run_name(args: argparse.Namespace) -> str:
             prefix += f"-{args.branches}"
         if args.position_input != "graph":
             prefix += f"-{POSITION_INPUT_NAMES[args.position_input]}"
+        if args.move_maia:
+            prefix += "-maiamoves"
         if args.ablation:
             prefix += f"-{args.ablation}"
         if args.arch:
@@ -431,6 +445,7 @@ GNN_SETTINGS = {
     "jumping_knowledge": False,
     "masked_features": [],  # --ablation nomob / nodeg / notime (see ABLATION_MASKS)
     "position_input": "graph",  # --position-input (see POSITION_INPUT_CHOICES)
+    "move_maia_levels": 0,  # --move-maia sets the number of Maia-2 skill levels
     "ema_decay": None,  # --ema sets EMA_DECAY
 }
 # The GNN search (run.py --model gnn --tune): tuned on G1, and the winner is
@@ -674,7 +689,9 @@ def load_graph_samples(
     return train_graphs, val_graphs, train["Rating"].to_numpy(dtype=float)
 
 
-def build_gnn(settings: dict, target_mean: float = 0.0, target_sd: float = 1.0, feature_stats=None):
+def build_gnn(
+    settings: dict, target_mean: float = 0.0, target_sd: float = 1.0, feature_stats=None, move_maia_stats=None
+):
     """Build the relational graph transformer that a run's settings describe.
 
     Every place that makes a GNN from settings (training here, and reloading a
@@ -691,6 +708,8 @@ def build_gnn(settings: dict, target_mean: float = 0.0, target_sd: float = 1.0, 
         target_sd: Training standard deviation of the ratings.
         feature_stats: ``feature_statistics`` of the training graphs, or
             ``None`` when the weights come from a checkpoint (which holds them).
+        move_maia_stats: ``(mean, std)`` of the training move log-probabilities
+            (``--move-maia``), or ``None`` when loading a checkpoint.
 
     Returns:
         A ``tactigraph.model.TactiGraphGNN`` on the CPU.
@@ -708,13 +727,17 @@ def build_gnn(settings: dict, target_mean: float = 0.0, target_sd: float = 1.0, 
         jumping_knowledge=settings["jumping_knowledge"],
         masked_features=tuple(settings.get("masked_features", ())),
         position_input=settings.get("position_input", "graph"),
+        move_maia_levels=settings.get("move_maia_levels", 0),
+        move_maia_stats=move_maia_stats,
         target_mean=target_mean,
         target_sd=target_sd,
         feature_stats=feature_stats,
     )
 
 
-def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, checkpoint_path=None) -> tuple:
+def train_gnn(
+    settings: dict, train_graphs, val_graphs, ratings, seed: int, checkpoint_path=None, move_maia_stats=None
+) -> tuple:
     """Build and train one relational graph transformer.
 
     Args:
@@ -725,6 +748,8 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
         seed: Random seed (weight initialization, batch order, dropout).
         checkpoint_path: Where to save the best weights; ``None`` keeps them
             in memory only (used by the search).
+        move_maia_stats: ``(mean, std)`` of the training move log-probabilities,
+            for ``--move-maia`` runs.
 
     Returns:
         ``(model, history, val_loader)``: the model holding its best epoch's
@@ -737,7 +762,7 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
     from tactigraph.train import device, set_seed, train_model
 
     set_seed(seed)
-    model = build_gnn(settings, ratings.mean(), ratings.std(), feature_statistics(train_graphs))
+    model = build_gnn(settings, ratings.mean(), ratings.std(), feature_statistics(train_graphs), move_maia_stats)
     print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
     # Four loader workers assemble batches while the GPU trains. This is safe
     # for memory only because PuzzleGraphs.get does not cache graphs (PyG's
@@ -793,6 +818,15 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     if args.position_input != "graph":
         settings = {**settings, "position_input": args.position_input}
         source += f" + --position-input {args.position_input}"
+    move_tables = move_stats = None
+    if args.move_maia:
+        from tactigraph.hybrid import SKILL_LEVELS
+
+        settings = {**settings, "move_maia_levels": len(SKILL_LEVELS), "move_maia_elo": list(SKILL_LEVELS)}
+        source += " + --move-maia"
+        move_tables = maia_move_tables(args)
+        train_log_probs = move_tables[0]["log_probs"].float()
+        move_stats = (train_log_probs.mean(0), train_log_probs.std(0))
     print(f"{run_name}: settings {source}: {settings}", flush=True)
     # Maia-2 embeddings first: building them before the graphs are in memory keeps the peak low.
     tables = maia_embedding_tables(args) if args.position_input != "graph" else None
@@ -805,8 +839,15 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         train_graphs, val_graphs = WithPositionEmbeddings(train_graphs, tables[0]), WithPositionEmbeddings(
             val_graphs, tables[1]
         )
+    if move_tables is not None:  # attach Maia-2's move probabilities to every move edge
+        from tactigraph.hybrid import WithMoveProbabilities
+
+        train_graphs = WithMoveProbabilities(train_graphs, move_tables[0])
+        val_graphs = WithMoveProbabilities(val_graphs, move_tables[1])
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
-    model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
+    model, history, val_loader = train_gnn(
+        settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path, move_maia_stats=move_stats
+    )
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     history.to_csv(LOGS_DIR / f"{run_name}.csv", index=False)
@@ -835,6 +876,30 @@ def maia_embedding_tables(args: argparse.Namespace) -> tuple:
     train, val = load_samples(args.workers, args.train_size)
     return tuple(
         load_or_build_position_embeddings(rows, split, args.graph, args.branches, processes=args.workers)
+        for rows, split in ((train, "train"), (val, "val"))
+    )
+
+
+def maia_move_tables(args: argparse.Namespace) -> tuple:
+    """Maia-2's log-probability of every move edge's move, for the training sample and the validation subsample.
+
+    Computed once per sample (``tactigraph.hybrid.load_or_build_move_probabilities``,
+    cached under ``cache/maia_moves/``) at the skill levels of
+    ``tactigraph.hybrid.SKILL_LEVELS``, for the graph variant and branch
+    policy of the run.
+
+    Args:
+        args: Options from ``parse_args`` (``graph``, ``branches``,
+            ``train_size``, ``workers``).
+
+    Returns:
+        ``(train_table, val_table)``.
+    """
+    from tactigraph.hybrid import load_or_build_move_probabilities
+
+    train, val = load_samples(args.workers, args.train_size)
+    return tuple(
+        load_or_build_move_probabilities(rows, split, args.graph, args.branches, processes=args.workers)
         for rows, split in ((train, "train"), (val, "val"))
     )
 
@@ -1323,6 +1388,14 @@ def explain_runs(families: list, workers: int) -> None:
                 if g1_graphs is not None:
                     g1_table = load_or_build_position_embeddings(val, "val", "g1", processes=workers)
                     branchless = WithPositionEmbeddings(g1_graphs, g1_table)
+            if model.move_maia_levels:  # the run's Maia-2 move probabilities on every move edge
+                from tactigraph.hybrid import WithMoveProbabilities, load_or_build_move_probabilities
+
+                moves = load_or_build_move_probabilities(val, "val", inputs["variant"], inputs["branches"], workers)
+                scored = WithMoveProbabilities(scored, moves)
+                if branchless is not None:
+                    g1_moves = load_or_build_move_probabilities(val, "val", "g1", processes=workers)
+                    branchless = WithMoveProbabilities(branchless, g1_moves)
             result = relation_reliance(model, scored, branchless, num_workers=4)
             result.insert(0, "run", checkpoint.parent.name)
             # The intact model must reproduce the run's recorded validation RMSE.

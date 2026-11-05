@@ -8,7 +8,9 @@ Two analyses (``run.py --explain``):
   rule edges, all temporal edges, every edge). For a G2 model, it also scores
   the same puzzles' G1 graphs: G2's main line is exactly G1's graph, so this
   removes the branches and nothing else. For a model with Maia-2 position
-  embeddings (``tactigraph.hybrid``), it also scores them replaced by zeros.
+  embeddings (``tactigraph.hybrid``), it also scores them replaced by zeros;
+  for a model with Maia-2 move probabilities on its move edges, with every
+  probability set to its training mean (no information).
   The rise in RMSE says how much the trained model *relies* on that part.
 * **SHAP values for B2.** LightGBM's own per-feature contributions
   (``predict(..., pred_contrib=True)``, exact TreeSHAP) on the validation
@@ -35,6 +37,7 @@ import torch
 from torch_geometric.loader import DataLoader
 
 from tactigraph.graphs import POSITION, RULE_RELATIONS, TEMPORAL_RELATIONS
+from tactigraph.model import MOVE_RELATIONS
 from tactigraph.train import split_output
 
 # Conditions of relation_reliance: name -> relations emptied (each with its reverse).
@@ -51,6 +54,7 @@ RELATION_CONDITIONS = {
 }
 BRANCHLESS_CONDITION = "no branches (G1 graphs)"
 NO_MAIA_CONDITION = "Maia-2 embeddings zeroed"
+NO_MOVE_MAIA_CONDITION = "Maia-2 move probabilities at their mean"
 
 
 def blank_relations(batch, relations: tuple):
@@ -70,12 +74,20 @@ def blank_relations(batch, relations: tuple):
             store.edge_index = store.edge_index[:, :0]
             if "edge_attr" in store:
                 store.edge_attr = store.edge_attr[:0]
+            if "maia" in store:  # Maia-2 move probabilities travel with their edges
+                store.maia = store.maia[:0]
     return batch
 
 
 @torch.no_grad()
 def score(
-    model, graphs, relations: tuple = (), zero_maia: bool = False, batch_size: int = 256, num_workers: int = 0
+    model,
+    graphs,
+    relations: tuple = (),
+    zero_maia: bool = False,
+    neutral_moves: bool = False,
+    batch_size: int = 256,
+    num_workers: int = 0,
 ) -> tuple:
     """RMSE and bias of a model on a graph dataset, optionally with parts removed.
 
@@ -85,6 +97,8 @@ def score(
             uses Maia-2 embeddings).
         relations: Relations to empty (with their reverses) in every batch.
         zero_maia: Replace the Maia-2 embeddings by zeros.
+        neutral_moves: Set every Maia-2 move probability to the model's
+            training mean (standardized to zero).
         batch_size: Graphs per batch.
         num_workers: DataLoader worker processes (``run.py --explain`` uses 4).
 
@@ -98,6 +112,9 @@ def score(
         batch = blank_relations(batch.to(where), relations)
         if zero_maia:
             batch[POSITION].maia = torch.zeros_like(batch[POSITION].maia)
+        if neutral_moves:
+            for edge_type in MOVE_RELATIONS:
+                batch[edge_type].maia = model.move_maia_mean.expand_as(batch[edge_type].maia).clone()
         ratings, _ = split_output(model(batch))
         error = ratings.float() - batch.y
         squared += float((error**2).sum())
@@ -112,7 +129,8 @@ def relation_reliance(model, graphs, branchless=None, num_workers: int = 0) -> p
     The relation conditions (``RELATION_CONDITIONS``) apply to models that
     pass messages over pieces; ``BRANCHLESS_CONDITION`` when ``branchless``
     graphs are given (the G1 graphs of a G2 model's puzzles, in the same
-    order); ``NO_MAIA_CONDITION`` to models with Maia-2 position embeddings.
+    order); ``NO_MAIA_CONDITION`` to models with Maia-2 position embeddings;
+    ``NO_MOVE_MAIA_CONDITION`` to models with Maia-2 move probabilities.
 
     Args:
         model: A trained ``TactiGraphGNN``.
@@ -132,6 +150,8 @@ def relation_reliance(model, graphs, branchless=None, num_workers: int = 0) -> p
         rows.append((BRANCHLESS_CONDITION, *score(model, branchless, num_workers=num_workers)))
     if model.position_input != "graph":
         rows.append((NO_MAIA_CONDITION, *score(model, graphs, zero_maia=True, num_workers=num_workers)))
+    if model.move_maia_levels:
+        rows.append((NO_MOVE_MAIA_CONDITION, *score(model, graphs, neutral_moves=True, num_workers=num_workers)))
     table = pd.DataFrame(rows, columns=["condition", "rmse", "bias"])
     table["increase"] = table["rmse"] - table.loc[table["condition"] == "nothing removed", "rmse"].iloc[0]
     return table
