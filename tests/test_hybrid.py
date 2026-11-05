@@ -192,3 +192,39 @@ def test_main_line_embeddings_equal_b3s_for_the_same_positions():
     assert ours.shape == (5, MAIA_EMBEDDING_DIM)
     assert torch.allclose(ours[:4].float(), theirs, atol=2e-2, rtol=1e-2)
     assert (ours[:4].float() - theirs).abs().max() < 2e-2
+
+
+@needs_weights
+def test_fig1_move_probabilities_match_the_2026_10_12_check():
+    """Move edges of Fig. 1's G2 graph, in order: setup ...Kh8, Qg8+, ...Rxg8, Nf7#, then the alternative
+    Nf7+ (branch). Checked on 2026-10-12 with maia2 itself: Qg8+ 45% at 1100 and 84% at 1900; the tempting
+    Nf7+ 32% and 11%."""
+    from tactigraph.hybrid import _encode_moves, move_log_probabilities
+
+    boards, move_index, legal, counts = _encode_moves(([FIG1], "g2", "forcing"))
+    assert counts == [10]  # 11 positions, one move into each but s_-1
+    probs = move_log_probabilities(maia_backbone(pretrained=True).eval(), boards, move_index, legal, "cpu",
+                                   levels=(1100, 1900)).exp()
+    assert probs[1].tolist() == pytest.approx([0.45, 0.84], abs=0.01)  # Qg8+ from s_0
+    assert probs[4].tolist() == pytest.approx([0.32, 0.11], abs=0.01)  # Nf7+, the first branch
+
+
+@needs_weights
+def test_move_probabilities_equal_maia2s_own_inference():
+    """Every move of Fig. 1's G2 graph, the opponent's (Black to move) included: our masked log-softmax
+    equals maia2.inference.inference_each on the same position, at three levels."""
+    from maia2.inference import inference_each, prepare
+
+    from tactigraph.hybrid import _encode_moves, move_log_probabilities
+
+    backbone = maia_backbone(pretrained=True).eval()
+    boards, move_index, legal, _ = _encode_moves(([FIG1], "g2", "forcing"))
+    ours = move_log_probabilities(backbone, boards, move_index, legal, "cpu", levels=(1100, 1500, 1900)).exp()
+    positions = graph_positions(FIG1, "g2")
+    prepared = prepare()
+    for edge, child in enumerate(range(1, len(positions["boards"]))):
+        board = positions["boards"][positions["parents"][child]]
+        move = positions["moves"][child].uci()
+        for column, elo in enumerate((1100, 1500, 1900)):
+            theirs, _ = inference_each(backbone, prepared, board.fen(), elo, elo)  # mirrors Black itself
+            assert ours[edge, column].item() == pytest.approx(theirs[move], abs=1e-4), (child, elo)

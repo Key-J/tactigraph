@@ -38,6 +38,20 @@ backbone runs in eval mode (its BatchNorm uses the pretrained statistics), and
 the embedding is the output of its last LayerNorm, captured by a forward hook,
 as in B3. Embeddings are stored as float16.
 
+Move probabilities at several skill levels
+------------------------------------------
+``move_log_probabilities`` asks Maia-2 a narrower question about each move of
+a puzzle's graph: how likely is a player of a given rating to play it? For
+every move (in move-edge order: the setup move, the solution and opponent
+moves, then G2's alternatives and replies), the position it is played from is
+shown to Maia-2 as above, and the log-probability of the move among the legal
+moves (Maia-2's own masked softmax, as in ``maia2.inference``) is taken at
+each of ``SKILL_LEVELS``, both skill inputs set to that level. The levels are
+the same constants for every puzzle, so nothing about a puzzle's own rating
+goes in; a move that strong players find and weaker players miss gets a
+higher probability at 1900 than at 1100. B3 uses the same probability at one
+level (its move surprise is minus the log of it over all moves).
+
 Caches
 ------
 Embeddings are computed once per sample (about 20 positions per G2 puzzle,
@@ -63,7 +77,16 @@ from tqdm.auto import tqdm
 
 from tactigraph.data import LABEL_REVISION, SPLIT_VERSION
 from tactigraph.graphs import BRANCH_POLICIES, BUILDER_VERSION, GRAPH_VARIANTS, POSITION, graph_positions
-from tactigraph.maia import SKILL_CATEGORY, SKILL_ELO, board_to_tensor, maia_backbone
+from tactigraph.maia import (
+    ELO_DICT,
+    MOVE_INDEX,
+    SKILL_CATEGORY,
+    SKILL_ELO,
+    board_to_tensor,
+    maia_backbone,
+    map_to_category,
+    mirror_move,
+)
 
 # Width of Maia-2's position embedding (its last LayerNorm).
 MAIA_EMBEDDING_DIM = 1024
@@ -75,6 +98,9 @@ EMBEDDING_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "maia_p
 CHUNK_PUZZLES = 1_000
 # Positions per forward pass of the backbone.
 EMBED_BATCH = 1_024
+# Skill levels (Elo) at which move_log_probabilities asks Maia-2 about each move.
+SKILL_LEVELS = (1100, 1500, 1900)
+MOVE_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "maia_moves"
 
 
 def maia_view(board: chess.Board) -> chess.Board:
@@ -235,6 +261,188 @@ def position_embedding_path(
     )
     policy = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
     return folder / f"{variant}{policy}_{split}_{n}.pt"
+
+
+def _encode_moves(job: tuple) -> tuple:
+    """Worker: every move of a chunk of puzzles' graphs, encoded for Maia-2.
+
+    Args:
+        job: ``(records, variant, branch_policy)``, records being dicts with
+            ``PuzzleId``, ``FEN`` and ``Moves``.
+
+    Returns:
+        ``(boards, move_index, legal, counts)``: uint8 array [moves, 18, 8, 8]
+        of the positions the moves are played from (oriented by
+        ``maia_view``), the index of each move in Maia-2's move list (mirrored
+        with its board), a list of each position's legal-move indices, and
+        the number of moves of each puzzle. Moves are in move-edge order: the
+        move into position 1, 2, ... of ``graph_positions``.
+    """
+    records, variant, branch_policy = job
+    planes, move_index, legal, counts = [], [], [], []
+    for row in records:
+        positions = graph_positions(row, variant, branch_policy)
+        boards, parents, moves = positions["boards"], positions["parents"], positions["moves"]
+        for child in range(1, len(boards)):
+            board = boards[parents[child]]
+            view = maia_view(board)
+            uci = moves[child].uci() if board.turn == chess.WHITE else mirror_move(moves[child].uci())
+            planes.append(board_to_tensor(view).numpy().astype(np.uint8))
+            move_index.append(MOVE_INDEX[uci])
+            legal.append([MOVE_INDEX[move.uci()] for move in view.legal_moves])
+        counts.append(len(boards) - 1)
+    return np.stack(planes), np.asarray(move_index, dtype=np.int64), legal, counts
+
+
+@torch.no_grad()
+def move_log_probabilities(
+    backbone: torch.nn.Module,
+    boards: np.ndarray,
+    move_index: np.ndarray,
+    legal: list,
+    device: str,
+    levels: tuple = SKILL_LEVELS,
+    batch_size: int = EMBED_BATCH,
+) -> torch.Tensor:
+    """Maia-2's log-probability of each move among the legal moves, at each skill level.
+
+    Args:
+        backbone: A ``maia2.main.MAIA2Model`` in eval mode, on ``device``.
+        boards: uint8 array [n, 18, 8, 8] (White to move), from ``_encode_moves``.
+        move_index: Long array [n], each move's index in Maia-2's move list.
+        legal: n lists of legal-move indices (the move must be among them).
+        device: Where the backbone runs.
+        levels: Skill levels (Elo); both of Maia-2's skill inputs take each.
+        batch_size: Positions per forward pass.
+
+    Returns:
+        Float tensor [n, len(levels)] on the CPU (natural log, <= 0).
+    """
+    categories = [map_to_category(level, ELO_DICT) for level in levels]
+    out = []
+    for start in range(0, len(boards), batch_size):
+        x = torch.from_numpy(boards[start : start + batch_size]).to(device).float()
+        index = torch.from_numpy(move_index[start : start + batch_size]).to(device)
+        mask = torch.zeros(len(x), len(MOVE_INDEX), dtype=torch.bool, device=device)
+        rows = torch.repeat_interleave(torch.arange(len(x)), torch.tensor([len(l) for l in legal[start : start + batch_size]]))
+        cols = torch.tensor([i for l in legal[start : start + batch_size] for i in l], dtype=torch.long)
+        mask[rows.to(device), cols.to(device)] = True
+        columns = []
+        for category in categories:
+            skill = torch.full((len(x),), category, dtype=torch.long, device=device)
+            logits, _, _ = backbone(x, skill, skill)
+            log_probs = logits.float().masked_fill(~mask, float("-inf")).log_softmax(-1)
+            columns.append(log_probs.gather(1, index.unsqueeze(1)).squeeze(1))
+        out.append(torch.stack(columns, dim=1).cpu())
+    return torch.cat(out)
+
+
+def build_move_probabilities(
+    rows: pd.DataFrame,
+    variant: str,
+    branch_policy: str = "forcing",
+    processes: int = 12,
+    levels: tuple = SKILL_LEVELS,
+    device: str | None = None,
+) -> dict:
+    """Maia-2's log-probability of every move of a sample's graphs at each skill level.
+
+    Args:
+        rows: Puzzles (``PuzzleId``, ``FEN``, ``Moves``), in the order of the
+            graph cache they go with.
+        variant: Graph variant (``"g1"`` for the main line only).
+        branch_policy: For G2, ``"forcing"``, ``"random"`` or ``"allreplies"``.
+        processes: Worker processes for encoding.
+        levels: Skill levels (Elo).
+        device: Where the backbone runs (default: CUDA if available).
+
+    Returns:
+        Dict with ``log_probs`` (float32 [total moves, len(levels)]),
+        ``offsets`` (puzzle i owns rows ``offsets[i]`` to ``offsets[i + 1]``,
+        in move-edge order), ``puzzle_ids``, ``levels``, ``variant``,
+        ``branch_policy`` and ``version``.
+    """
+    if variant not in GRAPH_VARIANTS or branch_policy not in BRANCH_POLICIES:
+        raise ValueError(f"unknown variant {variant!r} or branch policy {branch_policy!r}")
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    records = rows[["PuzzleId", "FEN", "Moves"]].to_dict("records")
+    jobs = [(records[i : i + CHUNK_PUZZLES], variant, branch_policy) for i in range(0, len(records), CHUNK_PUZZLES)]
+    pieces, counts = [], []
+    context = multiprocessing.get_context("fork")
+    with context.Pool(processes, initializer=torch.set_num_threads, initargs=(1,)) as pool:
+        backbone = maia_backbone(pretrained=True).to(device).eval()
+        for boards, move_index, legal, chunk_counts in tqdm(
+            pool.imap(_encode_moves, jobs), total=len(jobs), desc="Maia-2 move probabilities"
+        ):
+            pieces.append(move_log_probabilities(backbone, boards, move_index, legal, device, levels))
+            counts.extend(chunk_counts)
+    del backbone
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    offsets = torch.zeros(len(counts) + 1, dtype=torch.long)
+    offsets[1:] = torch.tensor(counts, dtype=torch.long).cumsum(0)
+    return {
+        "log_probs": torch.cat(pieces),
+        "offsets": offsets,
+        "puzzle_ids": [str(record["PuzzleId"]) for record in records],
+        "levels": tuple(levels),
+        "variant": variant,
+        "branch_policy": branch_policy,
+        "version": EMBEDDING_VERSION,
+    }
+
+
+def load_or_build_move_probabilities(
+    rows: pd.DataFrame,
+    split: str,
+    variant: str,
+    branch_policy: str = "forcing",
+    processes: int = 12,
+    levels: tuple = SKILL_LEVELS,
+    cache_dir=MOVE_CACHE_DIR,
+) -> dict:
+    """Load a sample's cached move log-probabilities, building and caching them if missing.
+
+    Cached under ``cache/maia_moves/`` in a folder named like the embedding
+    caches plus the skill levels.
+
+    Args:
+        rows: The sample's puzzles, in graph-cache order.
+        split: Split name (part of the cache name).
+        variant: Graph variant.
+        branch_policy: For G2, the branch policy.
+        processes: Worker processes when building.
+        levels: Skill levels (Elo).
+        cache_dir: Root cache folder.
+
+    Returns:
+        The dict of ``build_move_probabilities``.
+
+    Raises:
+        RuntimeError: If a cached file belongs to other puzzles or another order.
+    """
+    folder = (
+        Path(cache_dir)
+        / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{EMBEDDING_VERSION}"
+        f"_levels{'-'.join(str(level) for level in levels)}"
+    )
+    policy = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
+    path = folder / f"{variant}{policy}_{split}_{len(rows)}.pt"
+    puzzle_ids = rows["PuzzleId"].astype(str).tolist()
+    if path.exists():
+        table = torch.load(path, weights_only=False)
+        if table["puzzle_ids"] != puzzle_ids:
+            raise RuntimeError(f"{path} holds other puzzles or another order; delete it to rebuild")
+        return table
+    start = time.perf_counter()
+    table = build_move_probabilities(rows, variant, branch_policy, processes, levels)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = path.with_suffix(".pt.unfinished")
+    torch.save(table, unfinished)
+    unfinished.replace(path)
+    print(f"Maia-2 move probabilities: {len(table['log_probs']):,} moves at {path} "
+          f"({time.perf_counter() - start:.0f} s)", flush=True)
+    return table
 
 
 def load_or_build_position_embeddings(
