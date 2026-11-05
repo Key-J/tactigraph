@@ -34,7 +34,12 @@ followed by up to ``MAX_REPLIES`` positions after the opponent's replies:
 * **Random** (``"random"``): as many alternatives per decision as Forcing
   picks there (so Random branches only where Forcing does), drawn at random
   but reproducibly (seeded by a hash of puzzle ID and decision).
-* Both exclude the solution and every move that mates (a mate would be
+* **All replies** (``"allreplies"``, an exploration of 2026-11-05): Forcing's
+  alternatives, but when the opponent has at most ``ALL_REPLIES_UP_TO`` legal
+  replies to an alternative, every one of them is kept, so a position where
+  every move loses (zugzwang) shows that it does; otherwise the usual
+  ``MAX_REPLIES``.
+* All exclude the solution and every move that mates (a mate would be
   accepted as correct). Replies: checks, then captures, then the other
   moves, each group in the same order as above.
 
@@ -543,10 +548,12 @@ def material(board: chess.Board, color: bool) -> int:
 # Branches (G2): tempting wrong moves at the solver's decisions
 # ---------------------------------------------------------------------------
 
-# How alternatives are chosen at each solver decision, for G2.
-BRANCH_POLICIES = ("forcing", "random")
+# How alternatives (and their replies) are chosen at each solver decision, for G2.
+BRANCH_POLICIES = ("forcing", "random", "allreplies")
 MAX_ALTERNATIVES = 3  # k: alternatives per solver decision
 MAX_REPLIES = 2  # k_r: opponent replies per alternative
+# "allreplies": keep every reply when the opponent has at most this many.
+ALL_REPLIES_UP_TO = 6
 
 
 def _forcing_key(board: chess.Board, move: chess.Move) -> tuple:
@@ -625,7 +632,7 @@ def random_alternatives(board: chess.Board, solution: chess.Move, count: int, se
     return sorted(chosen, key=lambda m: m.uci())
 
 
-def reply_moves(board: chess.Board) -> list:
+def reply_moves(board: chess.Board, all_up_to: int = 0) -> list:
     """The opponent's replies to an alternative: up to ``MAX_REPLIES`` legal moves.
 
     Checks first, then captures, then the other moves; within each group,
@@ -633,6 +640,9 @@ def reply_moves(board: chess.Board) -> list:
 
     Args:
         board: The position after the alternative (opponent to move).
+        all_up_to: If the opponent has at most this many legal moves (and
+            at least one), keep all of them, in the same order (the
+            ``"allreplies"`` policy uses ``ALL_REPLIES_UP_TO``); 0 never does.
 
     Returns:
         The chosen reply moves (none if the opponent has no legal move).
@@ -643,7 +653,8 @@ def reply_moves(board: chess.Board) -> list:
         (m for m in legal if board.is_capture(m) and not board.gives_check(m)), key=lambda m: _forcing_key(board, m)
     )
     others = sorted((m for m in legal if not board.is_capture(m) and not board.gives_check(m)), key=lambda m: m.uci())
-    return (checks + captures + others)[:MAX_REPLIES]
+    ordered = checks + captures + others
+    return ordered if len(ordered) <= all_up_to else ordered[:MAX_REPLIES]
 
 
 def graph_positions(row, variant: str, branch_policy: str = "forcing") -> dict:
@@ -658,7 +669,7 @@ def graph_positions(row, variant: str, branch_policy: str = "forcing") -> dict:
     Args:
         row: A puzzle row (``PuzzleId``, ``FEN``, ``Moves``).
         variant: ``"g0"``, ``"g1"`` or ``"g2"``.
-        branch_policy: For G2, ``"forcing"`` or ``"random"``.
+        branch_policy: For G2, ``"forcing"``, ``"random"`` or ``"allreplies"``.
 
     Returns:
         Dict of aligned lists, one entry per position: ``boards`` (solver
@@ -715,9 +726,10 @@ def graph_positions(row, variant: str, branch_policy: str = "forcing") -> dict:
         alternatives = forcing_alternatives(board, solution)
         if branch_policy == "random":
             alternatives = random_alternatives(board, solution, len(alternatives), f"{row['PuzzleId']}:{decision}")
+        all_up_to = ALL_REPLIES_UP_TO if branch_policy == "allreplies" else 0
         for alternative in alternatives:
             branch = add(decision, alternative, "alternative")
-            for reply in reply_moves(positions["boards"][branch]):
+            for reply in reply_moves(positions["boards"][branch], all_up_to):
                 add(branch, reply, "reply")
     return positions
 
@@ -785,8 +797,8 @@ def puzzle_to_graph(
             every node feature stays, including the rule-relation degrees, so
             the model still knows how many pieces each piece attacks or
             defends, just not which ones.
-        branch_policy: For G2, how alternatives are chosen: ``"forcing"``
-            or ``"random"`` (see ``BRANCH_POLICIES``).
+        branch_policy: For G2, how alternatives and replies are chosen:
+            ``"forcing"``, ``"random"`` or ``"allreplies"`` (see ``BRANCH_POLICIES``).
 
     Returns:
         A ``HeteroData`` graph following the schema in the module docstring.
@@ -1035,6 +1047,9 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True, branch_poli
        position it was reached from, joining the moving piece's square to its
        target square, with the right capture flag, captured value, check and
        mate flags.
+    6b. The reply rule, counted from the legal moves: every alternative has
+       ``min(legal, MAX_REPLIES)`` distinct legal replies, or all of them under
+       ``"allreplies"`` when there are at most ``ALL_REPLIES_UP_TO``.
     7. Any two copies of one piece are at most two identity hops apart.
     8. Mobility totals, for both sides of every position: the per-piece legal
        and checking moves add up to counts computed for the whole position at
@@ -1151,6 +1166,19 @@ def check_graph(data: HeteroData, row, with_rule_edges: bool = True, branch_poli
         assert attr[: len(MOVE_TYPES)] == expected_type, f"{pid}: move {child} type"
         balance = material(after, chess.WHITE) - material(after, chess.BLACK)
         assert attr[8] == balance, f"{pid}: move {child} material balance"
+
+    # 6b. The reply rule, from the legal moves (independently of reply_moves):
+    # each alternative has min(legal, MAX_REPLIES) distinct legal replies, or,
+    # under "allreplies", all of them when there are at most ALL_REPLIES_UP_TO.
+    for alternative in range(num_main, num_positions):
+        if parents[alternative] >= num_main:
+            continue  # a reply, not an alternative
+        legal = set(boards[alternative].legal_moves)
+        replies = [positions["moves"][c] for c in range(num_main, num_positions) if parents[c] == alternative]
+        everything = branch_policy == "allreplies" and len(legal) <= ALL_REPLIES_UP_TO
+        expected = len(legal) if everything else min(len(legal), MAX_REPLIES)
+        assert len(replies) == expected, f"{pid}: {len(replies)} replies to position {alternative}, expected {expected}"
+        assert len(set(replies)) == len(replies) and set(replies) <= legal, f"{pid}: replies to {alternative}"
 
     # 7. Copies of a piece within two identity hops. Copies of one piece form
     # a connected component of the identity edges.

@@ -700,3 +700,58 @@ def test_real_puzzles_are_mirror_invariant(real_puzzles):
     for _, row in real_puzzles.iterrows():
         row = dict(row)
         assert_same_graph(puzzle_to_graph(row, "g1"), puzzle_to_graph(mirror_row(row), "g1"))
+
+
+# Fig. 1 under "allreplies", worked out by hand. After Nf7+ (position 5) Black
+# has exactly two legal moves, ...Rxf7 and ...Kg8 (the queen's line to g8 is
+# blocked by the knight), the same two Forcing keeps. After the recapture Nxg8
+# (position 8) Black has five: ...Kxg8 (a capture, so first), then the quiet
+# pawn moves in UCI order, g7-g5, g7-g6, h7-h5, h7-h6; all five are kept.
+FIG1_ALLREPLIES_BRANCHES = [
+    (1, "h6f7", "alternative", 1),
+    (5, "f8f7", "reply", 2),
+    (5, "h8g8", "reply", 2),
+    (3, "h6g8", "alternative", 3),
+    (8, "h8g8", "reply", 4),
+    (8, "g7g5", "reply", 4),
+    (8, "g7g6", "reply", 4),
+    (8, "h7h5", "reply", 4),
+    (8, "h7h6", "reply", 4),
+]
+
+
+def test_fig1_allreplies_branches_match_the_hand_derivation():
+    """The all-replies policy keeps Forcing's alternatives and shows every reply when there are few."""
+    from tactigraph.graphs import graph_positions
+
+    positions = graph_positions(FIG1, "g2", "allreplies")
+    assert positions["num_main"] == 5
+    assert _branches(positions) == FIG1_ALLREPLIES_BRANCHES
+    graph = puzzle_to_graph(FIG1, "g2", branch_policy="allreplies")
+    assert graph[POSITION].is_branch.tolist() == [False] * 5 + [True] * 9
+    check_graph(graph, FIG1, branch_policy="allreplies")
+
+
+def test_reply_moves_keeps_two_unless_told_and_few():
+    """Three legal replies: two by default or with all_up_to=2; all three (in UCI order) with all_up_to >= 3."""
+    import chess
+
+    from tactigraph.graphs import reply_moves
+
+    board = chess.Board("k7/8/8/8/8/8/8/K7 b - - 0 1")  # bare kings: Black's king on a8 has 3 moves
+    assert len(reply_moves(board)) == 2
+    assert len(reply_moves(board, all_up_to=6)) == 3
+    assert [m.uci() for m in reply_moves(board, all_up_to=3)] == ["a8a7", "a8b7", "a8b8"]
+    assert len(reply_moves(board, all_up_to=2)) == 2
+
+
+def test_check_graph_catches_a_wrong_reply_count(monkeypatch):
+    """Plant a bug: reply_moves ignores the all-replies rule, so builder and check_graph agree on every
+    position, and only check 6b, which counts the legal moves itself, can notice (2 replies, 5 legal)."""
+    import tactigraph.graphs as graphs
+
+    original = graphs.reply_moves
+    monkeypatch.setattr(graphs, "reply_moves", lambda board, all_up_to=0: original(board))
+    graph = puzzle_to_graph(FIG1, "g2", branch_policy="allreplies")
+    with pytest.raises(AssertionError, match="replies to position 8, expected 5"):
+        check_graph(graph, FIG1, branch_policy="allreplies")

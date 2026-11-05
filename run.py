@@ -194,9 +194,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--branches",
-        choices=("forcing", "random"),
+        choices=("forcing", "random", "allreplies"),
         default="forcing",
-        help="with --graph g2: how the alternatives at the solver's decisions are chosen (default: forcing)",
+        help=(
+            "with --graph g2: how the alternatives at the solver's decisions are chosen (default: forcing); "
+            "allreplies = forcing, plus every opponent reply when there are at most 6"
+        ),
     )
     parser.add_argument(
         "--ablation",
@@ -786,11 +789,17 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
         settings = {**settings, "position_input": args.position_input}
         source += f" + --position-input {args.position_input}"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
+    # Maia-2 embeddings first: building them before the graphs are in memory keeps the peak low.
+    tables = maia_embedding_tables(args) if args.position_input != "graph" else None
     train_graphs, val_graphs, ratings = load_graph_samples(
         args.graph, args.workers, args.ablation, args.branches, args.train_size, graph_storage(args)
     )
-    if args.position_input != "graph":  # attach frozen Maia-2's embedding of every position node
-        train_graphs, val_graphs = with_maia_embeddings(train_graphs, val_graphs, args)
+    if tables is not None:  # attach frozen Maia-2's embedding of every position node
+        from tactigraph.hybrid import WithPositionEmbeddings
+
+        train_graphs, val_graphs = WithPositionEmbeddings(train_graphs, tables[0]), WithPositionEmbeddings(
+            val_graphs, tables[1]
+        )
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
@@ -799,31 +808,30 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     return predict(model, val_loader)
 
 
-def with_maia_embeddings(train_graphs, val_graphs, args: argparse.Namespace) -> tuple:
-    """Wrap the graph datasets so every graph carries Maia-2's embedding of each position node.
+def maia_embedding_tables(args: argparse.Namespace) -> tuple:
+    """Frozen Maia-2's embedding of every position node, for the training sample and the validation subsample.
 
-    The embeddings are computed once per sample with the frozen pretrained
-    backbone and cached under ``cache/maia_positions/`` (see
-    ``tactigraph.hybrid``); this takes about 20 minutes for the 100k G2
-    training sample the first time.
+    Computed once per sample with the pretrained backbone and cached under
+    ``cache/maia_positions/`` (see ``tactigraph.hybrid``); the first build
+    for the 100k G2 training sample takes about 20 minutes. ``run_gnn`` calls
+    this before loading the graphs, to keep peak memory low, and then wraps
+    the graphs with ``tactigraph.hybrid.WithPositionEmbeddings``.
 
     Args:
-        train_graphs: Training graphs from ``load_graph_samples``.
-        val_graphs: Validation graphs from ``load_graph_samples``.
         args: Options from ``parse_args`` (``graph``, ``branches``,
             ``train_size``, ``workers``).
 
     Returns:
-        ``(train, val)`` as ``tactigraph.hybrid.WithPositionEmbeddings``.
+        ``(train_table, val_table)``, dicts from
+        ``tactigraph.hybrid.load_or_build_position_embeddings``.
     """
-    from tactigraph.hybrid import WithPositionEmbeddings, load_or_build_position_embeddings
+    from tactigraph.hybrid import load_or_build_position_embeddings
 
     train, val = load_samples(args.workers, args.train_size)
-    wrapped = []
-    for graphs, rows, split in ((train_graphs, train, "train"), (val_graphs, val, "val")):
-        table = load_or_build_position_embeddings(rows, split, args.graph, args.branches, processes=args.workers)
-        wrapped.append(WithPositionEmbeddings(graphs, table))
-    return tuple(wrapped)
+    return tuple(
+        load_or_build_position_embeddings(rows, split, args.graph, args.branches, processes=args.workers)
+        for rows, split in ((train, "train"), (val, "val"))
+    )
 
 
 def tune_gnn(args: argparse.Namespace) -> None:
@@ -1248,7 +1256,7 @@ def family_inputs(family: str) -> dict:
         raise SystemExit(f"{family}: a GNN run family starts with one of {GRAPH_CHOICES}")
     return {
         "variant": tokens[0],
-        "branches": "random" if "random" in tokens else "forcing",
+        "branches": next((policy for policy in ("random", "allreplies") if policy in tokens), "forcing"),
         "ablation": "norule" if "norule" in tokens else None,
     }
 

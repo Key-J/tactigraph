@@ -143,7 +143,7 @@ def test_wrapper_refuses_misaligned_tables():
 def test_cache_names_follow_the_graph_caches():
     """Variant, non-default branch policy, split and size are in the name; the folder holds the versions."""
     path = position_embedding_path("train", 100_000, "g2", "random", cache_dir="x")
-    assert path.name == "g2_random_train_100000.pt" and path.parent.name.endswith("_maia1")
+    assert path.name == "g2_random_train_100000.pt" and path.parent.name.endswith("_maia1_elo1500")
     assert position_embedding_path("val", 30_000, "g2", cache_dir="x").name == "g2_val_30000.pt"
 
 

@@ -43,7 +43,9 @@ Caches
 Embeddings are computed once per sample (about 20 positions per G2 puzzle,
 2 KB each: 4.1 GB for 100k G2 training puzzles) and cached under
 ``cache/maia_positions/`` in a folder named like the graph caches plus
-``EMBEDDING_VERSION``, with the puzzle IDs and per-puzzle offsets.
+``EMBEDDING_VERSION`` and Maia-2's skill level, with the puzzle IDs and
+per-puzzle offsets. Build them before loading the graphs (``run.py`` does):
+building briefly holds the table twice, about 8 GB for the 100k G2 sample.
 ``WithPositionEmbeddings`` checks, for every graph it serves, that the puzzle
 ID and the number of position nodes match the cached entry, so a misaligned
 cache cannot pass silently.
@@ -61,7 +63,7 @@ from tqdm.auto import tqdm
 
 from tactigraph.data import LABEL_REVISION, SPLIT_VERSION
 from tactigraph.graphs import BRANCH_POLICIES, BUILDER_VERSION, GRAPH_VARIANTS, POSITION, graph_positions
-from tactigraph.maia import SKILL_CATEGORY, board_to_tensor, maia_backbone
+from tactigraph.maia import SKILL_CATEGORY, SKILL_ELO, board_to_tensor, maia_backbone
 
 # Width of Maia-2's position embedding (its last LayerNorm).
 MAIA_EMBEDDING_DIM = 1024
@@ -182,12 +184,18 @@ def build_position_embeddings(
     records = rows[["PuzzleId", "FEN", "Moves"]].to_dict("records")
     jobs = [(records[i : i + CHUNK_PUZZLES], variant, branch_policy) for i in range(0, len(records), CHUNK_PUZZLES)]
     embeddings, counts = [], []
-    # Fork the workers before CUDA is initialized in this process.
-    with multiprocessing.get_context("fork").Pool(processes) as pool:
+    # The workers only replay puzzles and encode boards on the CPU, one thread
+    # each, and never use CUDA (which may already be initialized here, e.g. when
+    # the validation table is built after the training one).
+    context = multiprocessing.get_context("fork")
+    with context.Pool(processes, initializer=torch.set_num_threads, initargs=(1,)) as pool:
         backbone = maia_backbone(pretrained=True).to(device).eval()
         for boards, chunk_counts in tqdm(pool.imap(_encode_puzzles, jobs), total=len(jobs), desc="Maia-2 embeddings"):
             embeddings.append(embed_boards(backbone, boards, device))
             counts.extend(chunk_counts)
+    del backbone
+    if device == "cuda":
+        torch.cuda.empty_cache()  # release the backbone's memory before training starts
     offsets = torch.zeros(len(counts) + 1, dtype=torch.long)
     offsets[1:] = torch.tensor(counts, dtype=torch.long).cumsum(0)
     return {
@@ -206,7 +214,8 @@ def position_embedding_path(
     """Where the Maia-2 embeddings of one sample's position nodes are cached.
 
     The folder name holds the dataset revision, split version, graph builder
-    version and ``EMBEDDING_VERSION``; the file name the variant, the G2
+    version, ``EMBEDDING_VERSION`` and Maia-2's skill level (``SKILL_ELO``);
+    the file name the variant, the G2
     branch policy (when not Forcing), the split and the sample size, as for
     the graph caches.
 
@@ -222,7 +231,7 @@ def position_embedding_path(
     """
     folder = (
         Path(cache_dir)
-        / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{EMBEDDING_VERSION}"
+        / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{EMBEDDING_VERSION}_elo{SKILL_ELO}"
     )
     policy = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
     return folder / f"{variant}{policy}_{split}_{n}.pt"
@@ -263,7 +272,9 @@ def load_or_build_position_embeddings(
     start = time.perf_counter()
     table = build_position_embeddings(rows, variant, branch_policy, processes)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(table, path)
+    unfinished = path.with_suffix(".pt.unfinished")  # renamed only once complete
+    torch.save(table, unfinished)
+    unfinished.replace(path)
     size_gb = path.stat().st_size / 1e9
     print(f"Maia-2 embeddings: {len(table['embeddings']):,} positions, {size_gb:.2f} GB at {path} "
           f"({time.perf_counter() - start:.0f} s)", flush=True)
