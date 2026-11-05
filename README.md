@@ -201,10 +201,13 @@ so far: `b1`, `b2` and `gnn`.
   replacement for the per-seed mean ± s.d.
 - **Ablations** (`--ablation`): `norule` is the proposal's H1, G1 without the
   attacks, defends and x-ray edges (all node features kept, including how
-  many pieces each piece attacks or defends); `nomob` zeroes the mobility
-  features. Runs are named e.g. `g1-norule_seed0`, and their graphs are
-  cached separately (`uv run python run.py --graphs --graph g1 --ablation
-  norule`).
+  many pieces each piece attacks or defends); its graphs are cached
+  separately (`uv run python run.py --graphs --graph g1 --ablation norule`).
+  `nomob`, `nodeg` and `notime` hide one group of node features from the
+  model (the mobility counts; the in/out-degrees under the rule relations,
+  while the edges stay; the time step) by zeroing those columns after
+  standardization, and use the standard graphs. Runs are named e.g.
+  `g1-norule-aggrmax-ema_seed0`, `g1-nodeg-aggrmax-ema_seed0`.
 
 ### Graphs
 

@@ -29,6 +29,8 @@ After the milestone:
 - [x] Learning curve, stage 1: G1 and B2 at 30k and 300k training puzzles
   (2026-11-03); G2 Forcing and fine-tuned B3 at 300k, one seed each
   (2026-11-04)
+- [x] Milestone report final (Overleaf `766dc3c`, 2026-11-04); frozen from
+  here on, new results go to the final report (`writeup/final_submission.tex`)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -36,6 +38,28 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-05: milestone frozen; exploration for the final report begins
+
+- **The milestone report is final** as pushed to Overleaf (`766dc3c`).
+  `milestone.tex` gets no new results or restructuring from here on. If the
+  team finds an error before submitting on 11-10, it is fixed in place, and
+  nothing else is added.
+- **Everything from now on goes into the final report.** The draft is
+  `writeup/final_submission.tex` in the Overleaf project, currently the blank
+  NeurIPS template. It will be seeded from the milestone (same preamble,
+  references and question-driven structure), with no page limit. The Medium
+  blog post is cut from it at the end.
+- **Plan for 11-05/06: exploratory runs at 100k**, not more seeds. The 300k
+  × 3-seed completion runs can be split among us later. All new code is on
+  the local branch `explore` and is reviewed before it is merged:
+  - **Input ablations:** mobility off; degree features off; time step off.
+  - **A hybrid:** frozen Maia-2 position embeddings inside G2, with a
+    Maia-only control and G1 + Maia.
+  - **Explainability:** which relations and branches G2 relies on; SHAP
+    for B2.
+  - **All replies** when the opponent has few moves (zugzwang).
+  - **One relation type instead of ten.**
 
 ### 2026-11-04: milestone report restructured and checked again
 

@@ -110,3 +110,78 @@ def test_b3_learning_rate_grids_contain_the_first_run_values():
     for model in ("b3", "b3-scratch"):
         assert run.B3_SETTINGS["lr"][model] in run.B3_LR_GRID[model]
     assert run.B3_LR_GRID["b3"] != run.B3_LR_GRID["b3-scratch"]
+
+
+def test_feature_ablations_are_named_like_h1_and_use_the_standard_graphs():
+    """nomob/nodeg/notime take their place in the run name; only norule changes the graphs."""
+    for ablation in ("nomob", "nodeg", "notime", "norule"):
+        args = run.parse_args(["--model", "gnn", "--graph", "g1", "--ablation", ablation, "--arch", "aggrmax", "--ema"])
+        assert run.get_run_name(args) == f"g1-{ablation}-aggrmax-ema_seed0"
+    for ablation in (None, "nomob", "nodeg", "notime"):
+        assert run.ablation_switches(ablation) == {"mobility": True, "with_rule_edges": True, "branch_policy": "forcing"}
+    assert run.ablation_switches("norule")["with_rule_edges"] is False
+    assert set(run.ABLATION_MASKS) == set(run.ABLATIONS) - {"norule"}
+
+
+def test_feature_ablations_reach_the_model_settings(tmp_path, monkeypatch):
+    """run_gnn hands the masked feature groups to the model and records them in settings.json."""
+    import pandas as pd
+    import torch
+
+    import tactigraph.train
+
+    seen = {}
+
+    def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None):
+        seen["settings"] = settings
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        return torch.nn.Linear(1, 1), pd.DataFrame({"epoch": [1], "val_rmse": [250.0]}), None
+
+    monkeypatch.setattr(run, "train_gnn", fake_train_gnn)
+    monkeypatch.setattr(run, "load_graph_samples", lambda *a, **k: (None, None, None))
+    monkeypatch.setattr(run, "CHECKPOINT_DIR", tmp_path / "checkpoints")
+    monkeypatch.setattr(run, "LOGS_DIR", tmp_path / "logs")
+    monkeypatch.setattr(tactigraph.train, "predict", lambda model, loader: pd.DataFrame())
+    expected = {"nodeg": ["degree"], "notime": ["time_step"], "nomob": ["mobility"], "norule": [], None: []}
+    for ablation, masked in expected.items():
+        argv = ["--model", "gnn", "--graph", "g1", "--arch", "aggrmax", "--ema"]
+        args = run.parse_args(argv + (["--ablation", ablation] if ablation else []))
+        name = run.get_run_name(args)
+        run.run_gnn(args, name)
+        assert seen["settings"]["masked_features"] == masked, ablation
+        saved = json.loads((tmp_path / "checkpoints" / name / "settings.json").read_text())
+        assert saved["masked_features"] == masked and saved["relation_aggr"] == "max", ablation
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--model", "b2", "--ablation", "nodeg"],  # ablations change the GNN's inputs only
+        ["--model", "gnn", "--position-input", "maia", "--ablation", "nodeg"],  # no piece graph to ablate
+        ["--model", "b3", "--position-input", "hybrid"],
+        ["--model", "gnn", "--tune", "--position-input", "hybrid"],
+    ],
+)
+def test_combinations_that_would_do_nothing_are_refused(argv):
+    """An option that would be silently ignored is an error instead."""
+    with pytest.raises(SystemExit):
+        run.parse_args(argv)
+
+
+def test_position_inputs_are_named_after_the_graph_variant():
+    """--position-input hybrid / maia add -hybrid / -maiaonly; the default adds nothing."""
+    base = ["--model", "gnn", "--graph", "g2", "--arch", "aggrmax", "--ema"]
+    assert run.get_run_name(run.parse_args(base + ["--position-input", "hybrid"])) == "g2-hybrid-aggrmax-ema_seed0"
+    assert run.get_run_name(run.parse_args(base + ["--position-input", "maia"])) == "g2-maiaonly-aggrmax-ema_seed0"
+    assert run.get_run_name(run.parse_args(base)) == "g2-aggrmax-ema_seed0"
+
+
+def test_build_gnn_keeps_every_option_of_the_settings():
+    """A model rebuilt from settings.json has the mask and the position input of the run."""
+    settings = {**run.GNN_SETTINGS, "masked_features": ["degree"], "position_input": "hybrid", "relation_aggr": "max"}
+    model = run.build_gnn(settings)
+    assert model.position_input == "hybrid" and model.position_proj is not None
+    assert model.node_mask[24:30].eq(0).all() and model.node_mask.sum() == 35 - 6
+    old = {key: value for key, value in run.GNN_SETTINGS.items() if key not in ("masked_features", "position_input")}
+    plain = run.build_gnn(old)  # settings saved before these options existed
+    assert plain.position_input == "graph" and plain.node_mask.eq(1).all()

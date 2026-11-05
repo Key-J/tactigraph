@@ -53,6 +53,20 @@ model):
   embeddings (projected back to the hidden width) instead of only the last
   layer's.
 
+Position inputs (``position_input``; ``run.py --position-input``): ``"graph"``
+(default) builds each position vector by pooling the position's piece nodes;
+``"hybrid"`` adds a learned projection of frozen Maia-2's embedding of that
+position (``data["position"].maia``, from ``tactigraph.hybrid``); ``"maia"``
+uses the projection alone and has no piece message passing (the control for
+the hybrid).
+
+Input ablations (``run.py --ablation nomob | nodeg | notime``):
+``masked_features`` names node-feature groups of ``NODE_FEATURES`` (e.g.
+``("degree",)``) whose columns are set to zero after standardization, so the
+model never sees them; the graphs themselves are unchanged. The mask is fixed,
+not learned, and is not saved in checkpoints (the run's ``settings.json``
+records it).
+
 Parameter counts: PyG's ``TransformerConv`` allocates ``lin_skip`` weights
 even with ``root_weight=False`` and never uses them (they get no gradient), so
 ``count_parameters`` leaves them out.
@@ -64,7 +78,16 @@ from torch import nn
 from torch_geometric.nn import GATv2Conv, HeteroConv, TransformerConv
 from torch_geometric.utils import scatter
 
-from tactigraph.graphs import EDGE_DIMS, EDGE_TYPES, MEMBERSHIP_EDGE, NODE_DIM, PIECE, POSITION
+from tactigraph.graphs import (
+    EDGE_DIMS,
+    EDGE_TYPES,
+    MEMBERSHIP_EDGE,
+    NODE_DIM,
+    NODE_FEATURES,
+    NODE_SLICES,
+    PIECE,
+    POSITION,
+)
 
 
 def _buffer_name(edge_type: tuple) -> str:
@@ -117,6 +140,12 @@ def column_mean_std(blocks: list) -> tuple:
     return mean.float(), torch.where(std > 1e-6, std, torch.ones_like(std)).float()
 
 
+# How the position vectors are made (TactiGraphGNN's position_input).
+POSITION_INPUTS = ("graph", "hybrid", "maia")
+# Width of Maia-2's position embedding (data["position"].maia; see tactigraph.hybrid).
+MAIA_EMBEDDING_DIM = 1024
+
+
 def feature_statistics(graphs) -> dict:
     """Mean and standard deviation of every node and edge feature column.
 
@@ -129,13 +158,15 @@ def feature_statistics(graphs) -> dict:
 
     Args:
         graphs: A ``tactigraph.graphs.PuzzleGraphs`` or ``PuzzleGraphParts``
-            dataset (collated, possibly in compact storage).
+            dataset (collated, possibly in compact storage), or a dataset
+            wrapping one as ``.graphs`` (``tactigraph.hybrid.WithPositionEmbeddings``).
 
     Returns:
         Dict with ``"node"`` -> ``(mean [NODE_DIM], std [NODE_DIM])`` and one
         ``edge_type`` -> ``(mean [d], std [d])`` per relation in
         ``EDGE_TYPES``.
     """
+    graphs = getattr(graphs, "graphs", graphs)  # unwrap WithPositionEmbeddings
     # every graph's tensors (a cache saved in parts has one block per part)
     blocks = [part._data for part in getattr(graphs, "parts", [graphs])]
     stats = {"node": column_mean_std([data[PIECE].x for data in blocks])}
@@ -270,6 +301,20 @@ class TactiGraphGNN(nn.Module):
         conv: Passed to every layer (architecture variant).
         jumping_knowledge: Pool all layers' piece embeddings (concatenated
             and projected back to ``hidden``) instead of the last layer's.
+        masked_features: Names of node-feature groups (keys of
+            ``NODE_FEATURES``, e.g. ``("degree",)``) whose columns are zeroed
+            after standardization, for the input ablations; empty (default)
+            uses every column.
+        position_input: ``"graph"`` (default: pooled piece nodes),
+            ``"hybrid"`` (pooled piece nodes plus a projection of Maia-2's
+            position embedding) or ``"maia"`` (the projection only; no
+            message passing, so the piece encoder and layers are not built).
+            The last two need ``data["position"].maia`` on every graph.
+        position_dim: Width of the Maia-2 embedding (``MAIA_EMBEDDING_DIM``).
+
+    Raises:
+        ValueError: If ``masked_features`` names a group not in
+            ``NODE_FEATURES``, or for an unknown ``position_input``.
     """
 
     def __init__(
@@ -285,8 +330,23 @@ class TactiGraphGNN(nn.Module):
         relation_aggr: str = "sum",
         conv: str = "transformer",
         jumping_knowledge: bool = False,
+        masked_features: tuple = (),
+        position_input: str = "graph",
+        position_dim: int = MAIA_EMBEDDING_DIM,
     ):
         super().__init__()
+        if position_input not in POSITION_INPUTS:
+            raise ValueError(f"position_input must be one of {POSITION_INPUTS}, got {position_input!r}")
+        self.position_input = position_input
+        unknown = sorted(set(masked_features) - set(NODE_FEATURES))
+        if unknown:
+            raise ValueError(f"masked_features must be keys of NODE_FEATURES, got {unknown}")
+        # 1 for every input column the model sees, 0 for the masked groups.
+        # Not persistent: checkpoints keep their keys, and settings.json records the mask.
+        node_mask = torch.ones(NODE_DIM)
+        for name in masked_features:
+            node_mask[NODE_SLICES[name]] = 0.0
+        self.register_buffer("node_mask", node_mask, persistent=False)
         # Fixed (not learned) input standardization and target scale, stored
         # as buffers so they are saved with the checkpoint.
         if feature_stats is None:
@@ -301,15 +361,24 @@ class TactiGraphGNN(nn.Module):
         self.register_buffer("target_mean", torch.tensor(float(target_mean)))
         self.register_buffer("target_sd", torch.tensor(float(target_sd)))
 
-        self.encoder = nn.Linear(NODE_DIM, hidden)
+        # Piece message passing and pooling (not built for position_input="maia").
+        uses_graph = position_input != "maia"
+        self.encoder = nn.Linear(NODE_DIM, hidden) if uses_graph else None
         self.layers = nn.ModuleList(
             RelationalTransformerLayer(hidden, heads, dropout, feed_forward, relation_aggr, conv)
-            for _ in range(num_layers)
+            for _ in range(num_layers if uses_graph else 0)
         )
         # Jumping knowledge: the readout sees every layer's embedding (the input
         # projection included), concatenated and projected back to ``hidden``.
-        self.jumping_knowledge = nn.Linear((num_layers + 1) * hidden, hidden) if jumping_knowledge else None
-        self.piece_pool = GatedSumPool(hidden)  # pieces -> position vectors
+        use_jk = jumping_knowledge and uses_graph
+        self.jumping_knowledge = nn.Linear((num_layers + 1) * hidden, hidden) if use_jk else None
+        self.piece_pool = GatedSumPool(hidden) if uses_graph else None  # pieces -> position vectors
+        # Maia-2's embedding of each position -> a vector of the hidden width.
+        self.position_proj = (
+            nn.Sequential(nn.Linear(position_dim, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, hidden))
+            if position_input != "graph"
+            else None
+        )
         self.main_pool = GatedSumPool(hidden)  # main-line positions -> graph vector
         self.branch_pool = GatedSumPool(hidden)  # branch positions -> graph vector
         self.head = nn.Sequential(nn.Linear(2 * hidden, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
@@ -324,7 +393,34 @@ class TactiGraphGNN(nn.Module):
         Returns:
             Float tensor [num_graphs] of predicted ratings.
         """
-        x = (batch[PIECE].x - self.node_mean) / self.node_std
+        num_positions = batch[POSITION].num_nodes
+        if self.position_input == "maia":  # the control: Maia-2's view of each position only
+            positions = self.position_proj(batch[POSITION].maia.float())
+        else:
+            positions = self._pooled_pieces(batch, num_positions)
+            if self.position_input == "hybrid":
+                positions = positions + self.position_proj(batch[POSITION].maia.float())
+
+        # Positions -> one main-line and one branch vector per graph.
+        graph = batch[POSITION].batch
+        is_branch = batch[POSITION].is_branch
+        num_graphs = batch.num_graphs
+        main = self.main_pool(positions[~is_branch], graph[~is_branch], num_graphs)
+        branch = self.branch_pool(positions[is_branch], graph[is_branch], num_graphs)  # zero without branches
+        standardized = self.head(torch.cat([main, branch], dim=1)).squeeze(1)
+        return self.target_mean + self.target_sd * standardized
+
+    def _pooled_pieces(self, batch, num_positions: int) -> torch.Tensor:
+        """Message passing over the piece graph, then a gated sum of each position's pieces.
+
+        Args:
+            batch: A batch of puzzle graphs.
+            num_positions: Number of position nodes in the batch.
+
+        Returns:
+            Float tensor [num_positions, hidden], one vector per position node.
+        """
+        x = (batch[PIECE].x - self.node_mean) / self.node_std * self.node_mask  # masked columns -> 0
         edge_index_dict = {edge_type: batch[edge_type].edge_index for edge_type in EDGE_TYPES}
         edge_attr_dict = {
             edge_type: (batch[edge_type].edge_attr - getattr(self, f"{_buffer_name(edge_type)}_mean"))
@@ -341,17 +437,7 @@ class TactiGraphGNN(nn.Module):
 
         # Pieces -> positions, along the membership edges.
         piece, position = batch[MEMBERSHIP_EDGE].edge_index
-        num_positions = batch[POSITION].num_nodes
-        positions = self.piece_pool(h[piece], position, num_positions)
-
-        # Positions -> one main-line and one branch vector per graph.
-        graph = batch[POSITION].batch
-        is_branch = batch[POSITION].is_branch
-        num_graphs = batch.num_graphs
-        main = self.main_pool(positions[~is_branch], graph[~is_branch], num_graphs)
-        branch = self.branch_pool(positions[is_branch], graph[is_branch], num_graphs)  # zero without branches
-        standardized = self.head(torch.cat([main, branch], dim=1)).squeeze(1)
-        return self.target_mean + self.target_sd * standardized
+        return self.piece_pool(h[piece], position, num_positions)
 
 
 def count_parameters(model: nn.Module) -> int:

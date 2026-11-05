@@ -91,6 +91,53 @@ def test_architecture_variants_run():
         assert model.encoder.weight.grad is not None, options
 
 
+def test_masked_feature_groups_cover_exactly_their_columns():
+    """Hand-derived column ranges from the schema's order: type 0-5, side 6, file 7-14, rank 15-22,
+    value 23, degree 24-29, mobility 30-32, time step 33, branch flag 34."""
+    expected = {"degree": range(24, 30), "mobility": range(30, 33), "time_step": range(33, 34)}
+    for name, columns in expected.items():
+        mask = TactiGraphGNN(hidden=16, num_layers=1, heads=2, masked_features=(name,)).node_mask
+        assert mask.shape == (35,)
+        assert [i for i in range(35) if mask[i] == 0] == list(columns), name
+    both = TactiGraphGNN(hidden=16, num_layers=1, heads=2, masked_features=("degree", "time_step")).node_mask
+    assert [i for i in range(35) if both[i] == 0] == list(range(24, 30)) + [33]
+    assert TactiGraphGNN(hidden=16, num_layers=1, heads=2).node_mask.eq(1).all()  # default: nothing masked
+
+
+def test_masked_columns_cannot_change_the_prediction():
+    """Any values in masked columns give the same ratings; changing a visible column changes them."""
+    graphs = [make_dummy_graph("g2", seed=i) for i in range(4)]
+    torch.manual_seed(0)
+    model = TactiGraphGNN(hidden=32, num_layers=2, heads=4, dropout=0.0, masked_features=("degree",)).eval()
+    batch = next(iter(DataLoader(graphs, batch_size=4)))
+    before = model(batch)
+    scrambled = batch.clone()
+    scrambled["piece"].x[:, 24:30] = torch.randn_like(scrambled["piece"].x[:, 24:30]) * 50
+    assert torch.allclose(model(scrambled), before)
+    visible = batch.clone()
+    visible["piece"].x[:, 30:33] += 5.0  # mobility: not masked here
+    assert not torch.allclose(model(visible), before)
+
+
+def test_mask_is_not_saved_so_old_checkpoints_still_load():
+    """The mask is a non-persistent buffer: state dicts keep their keys in both directions."""
+    plain = TactiGraphGNN(hidden=16, num_layers=1, heads=2)
+    masked = TactiGraphGNN(hidden=16, num_layers=1, heads=2, masked_features=("mobility",))
+    assert "node_mask" not in masked.state_dict()
+    masked.load_state_dict(plain.state_dict())  # strict: raises if the keys differ
+    assert masked.node_mask[30:33].eq(0).all()  # loading weights leaves the mask alone
+
+
+def test_unknown_masked_feature_is_refused():
+    """Only NODE_FEATURES groups can be masked."""
+    try:
+        TactiGraphGNN(hidden=16, num_layers=1, heads=2, masked_features=("degrees",))
+    except ValueError as error:
+        assert "degrees" in str(error)
+    else:
+        raise AssertionError("expected a ValueError")
+
+
 def test_column_statistics_match_stacking_every_row(monkeypatch):
     """column_mean_std merges chunks and blocks into the mean and sample s.d. of all rows stacked."""
     import tactigraph.model as model_module

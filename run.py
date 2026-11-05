@@ -68,8 +68,20 @@ MODEL_CHOICES = ("b1", "b2", "b3", "b3-scratch", "gnn")
 # which takes about a minute on some machines; commands that need no torch
 # (--data, b1, --evaluate) import those modules only when they run.
 GRAPH_CHOICES = ("g0", "g1", "g2")
-# GNN input ablations (--ablation): H1 drops the rule edges; nomob zeroes the mobility features.
-ABLATIONS = ("norule", "nomob")
+# GNN input ablations (--ablation). H1 (norule) builds graphs without the rule
+# edges, keeping every node feature. The others hide one group of node features
+# from the model (TactiGraphGNN's masked_features, zeroed after standardization)
+# and reuse the standard graphs: nomob the mobility counts, nodeg the
+# rule-relation in/out-degrees (the edges stay), notime the time-step column.
+ABLATIONS = ("norule", "nomob", "nodeg", "notime")
+ABLATION_MASKS = {"nomob": ("mobility",), "nodeg": ("degree",), "notime": ("time_step",)}
+# How the GNN builds its position vectors (--position-input; same as
+# tactigraph.model.POSITION_INPUTS, spelled out so parsing needs no torch):
+# pooled piece nodes (the default), plus frozen Maia-2's embedding of each
+# position (hybrid), or Maia-2's embedding alone (maia, the hybrid's control).
+# The run name gets -hybrid or -maiaonly after the graph variant.
+POSITION_INPUT_CHOICES = ("graph", "hybrid", "maia")
+POSITION_INPUT_NAMES = {"hybrid": "hybrid", "maia": "maiaonly"}
 # GNN architecture variants (--arch), each one change to the model's settings
 # (see tactigraph/model.py); they reuse the settings tuned for G1.
 ARCH_VARIANTS = {
@@ -157,6 +169,16 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="draw the graph-construction figures for the example puzzle (results/figures/)",
     )
     parser.add_argument(
+        "--explain",
+        nargs="+",
+        metavar="RUN",
+        help=(
+            "explainability (tactigraph.explain): for each run family (a run name without _seed<k>, e.g. "
+            "g2-aggrmax-ema), score every saved seed on the validation subsample with parts of its graph removed "
+            "(results/analysis/reliance_<run>.csv); 'b2' gives B2's SHAP values (results/analysis/b2_shap.csv)"
+        ),
+    )
+    parser.add_argument(
         "--model",
         choices=MODEL_CHOICES,
         help=(
@@ -181,7 +203,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         choices=ABLATIONS,
         help=(
             "GNN input ablation: norule = H1, no attacks/defends/x-ray edges (node features kept); "
-            "nomob = mobility features zeroed"
+            "nomob / nodeg / notime = the model does not see the mobility / rule-degree / time-step "
+            "features (graphs unchanged)"
         ),
     )
     parser.add_argument(
@@ -235,6 +258,16 @@ def parse_args(argv=None) -> argparse.Namespace:
             "under WSL, a folder on the Linux file system makes --mmap-graphs fast"
         ),
     )
+    parser.add_argument(
+        "--position-input",
+        choices=POSITION_INPUT_CHOICES,
+        default="graph",
+        help=(
+            "with --model gnn: how each position vector is made: graph = pooled piece nodes (default); "
+            "hybrid = plus frozen Maia-2's embedding of the position (tactigraph.hybrid); "
+            "maia = Maia-2's embedding only, no message passing (the hybrid's control)"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
         "--workers",
@@ -244,7 +277,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     standalone = (
-        args.data or args.pilot or args.graphs or args.evaluate or args.analyze or args.figures or args.describe
+        args.data
+        or args.pilot
+        or args.graphs
+        or args.evaluate
+        or args.analyze
+        or args.figures
+        or args.describe
+        or args.explain
     )
     if not standalone and args.model is None:
         parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
@@ -256,6 +296,12 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--train-size applies to training runs and --graphs (searches stay on the default sample)")
     if (args.mmap_graphs or args.graph_cache_dir) and not (args.model == "gnn" or args.graphs):
         parser.error("--mmap-graphs and --graph-cache-dir apply to --model gnn and --graphs")
+    if args.position_input != "graph" and (args.model != "gnn" or args.tune or args.mmap_graphs):
+        parser.error("--position-input applies to training runs of --model gnn (not to --tune or --mmap-graphs)")
+    if args.ablation and not (args.model == "gnn" or args.graphs):
+        parser.error("--ablation applies to --model gnn and --graphs")
+    if args.ablation and args.position_input == "maia":
+        parser.error("--ablation changes the piece graph, which --position-input maia does not use")
     return args
 
 
@@ -267,9 +313,9 @@ def get_run_name(args: argparse.Namespace) -> str:
 
     Returns:
         ``"<graph>_seed<seed>"`` for the GNN (e.g. ``g1_seed0``), with the
-        ablation, architecture variant or non-default G2 branch policy added
-        when there is one (``g1-norule_seed0``, ``g1-aggrmean_seed0``,
-        ``g2-random_seed0``), otherwise ``"<model>_seed<seed>"`` (e.g.
+        ablation, architecture variant, non-default G2 branch policy or
+        position input added when there is one (``g1-norule_seed0``,
+        ``g1-aggrmean_seed0``, ``g2-random_seed0``, ``g2-hybrid_seed0``), otherwise ``"<model>_seed<seed>"`` (e.g.
         ``b2_seed0``). ``--ema`` adds ``-ema`` (``g1-ema_seed0``,
         ``b3-ema_seed0``), and a ``--train-size`` other than ``TRAIN_SAMPLE``
         adds it last (``g1-aggrmax-ema-n300k_seed0``, ``b2-n30k_seed0``).
@@ -278,6 +324,8 @@ def get_run_name(args: argparse.Namespace) -> str:
         prefix = args.graph
         if args.graph == "g2" and args.branches != "forcing":
             prefix += f"-{args.branches}"
+        if args.position_input != "graph":
+            prefix += f"-{POSITION_INPUT_NAMES[args.position_input]}"
         if args.ablation:
             prefix += f"-{args.ablation}"
         if args.arch:
@@ -373,6 +421,8 @@ GNN_SETTINGS = {
     "relation_aggr": "sum",
     "conv": "transformer",
     "jumping_knowledge": False,
+    "masked_features": [],  # --ablation nomob / nodeg / notime (see ABLATION_MASKS)
+    "position_input": "graph",  # --position-input (see POSITION_INPUT_CHOICES)
     "ema_decay": None,  # --ema sets EMA_DECAY
 }
 # The GNN search (run.py --model gnn --tune): tuned on G1, and the winner is
@@ -420,15 +470,21 @@ def run_graph_pilot(workers: int) -> None:
 def ablation_switches(ablation, branches: str = "forcing") -> dict:
     """Keyword arguments of the graph builder for ``--ablation`` and ``--branches``.
 
+    Only H1 (``norule``) changes the graphs. The feature ablations
+    (``ABLATION_MASKS``: ``nomob``, ``nodeg``, ``notime``) use the standard
+    graphs and hide columns inside the model instead (see ``run_gnn``), so
+    they need no cache of their own. (Before 2026-11-05 ``nomob`` built
+    graphs with zeroed mobility columns; the model saw the same thing.)
+
     Args:
-        ablation: ``None``, ``"norule"`` or ``"nomob"``.
+        ablation: ``None`` or an ``--ablation`` value (``ABLATIONS``).
         branches: G2's branch policy, ``"forcing"`` or ``"random"``.
 
     Returns:
-        ``{"mobility": ..., "with_rule_edges": ..., "branch_policy": ...}``
+        ``{"mobility": True, "with_rule_edges": ..., "branch_policy": ...}``
         for ``tactigraph.graphs.load_or_build_graphs``.
     """
-    return {"mobility": ablation != "nomob", "with_rule_edges": ablation != "norule", "branch_policy": branches}
+    return {"mobility": True, "with_rule_edges": ablation != "norule", "branch_policy": branches}
 
 
 def graph_storage(args: argparse.Namespace) -> dict:
@@ -610,6 +666,46 @@ def load_graph_samples(
     return train_graphs, val_graphs, train["Rating"].to_numpy(dtype=float)
 
 
+def build_gnn(settings: dict, target_mean: float = 0.0, target_sd: float = 1.0, feature_stats=None):
+    """Build the relational graph transformer that a run's settings describe.
+
+    Every place that makes a GNN from settings (training here, and reloading a
+    checkpoint from its ``settings.json``) goes through this function, so the
+    architecture variant, the masked input features and the position input
+    are never dropped. Settings saved before an option existed get its
+    default (e.g. no masked features).
+
+    Args:
+        settings: A dict with the keys of ``GNN_SETTINGS`` (e.g. from
+            ``checkpoints/<run>/settings.json``).
+        target_mean: Training mean of the ratings (when loading a checkpoint
+            any value will do: the checkpoint holds the real one).
+        target_sd: Training standard deviation of the ratings.
+        feature_stats: ``feature_statistics`` of the training graphs, or
+            ``None`` when the weights come from a checkpoint (which holds them).
+
+    Returns:
+        A ``tactigraph.model.TactiGraphGNN`` on the CPU.
+    """
+    from tactigraph.model import TactiGraphGNN
+
+    return TactiGraphGNN(
+        hidden=settings["hidden"],
+        num_layers=settings["num_layers"],
+        heads=settings["heads"],
+        dropout=settings["dropout"],
+        feed_forward=settings["feed_forward"],
+        relation_aggr=settings["relation_aggr"],
+        conv=settings["conv"],
+        jumping_knowledge=settings["jumping_knowledge"],
+        masked_features=tuple(settings.get("masked_features", ())),
+        position_input=settings.get("position_input", "graph"),
+        target_mean=target_mean,
+        target_sd=target_sd,
+        feature_stats=feature_stats,
+    )
+
+
 def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, checkpoint_path=None) -> tuple:
     """Build and train one relational graph transformer.
 
@@ -629,23 +725,11 @@ def train_gnn(settings: dict, train_graphs, val_graphs, ratings, seed: int, chec
     """
     from torch_geometric.loader import DataLoader
 
-    from tactigraph.model import TactiGraphGNN, count_parameters, feature_statistics
+    from tactigraph.model import count_parameters, feature_statistics
     from tactigraph.train import device, set_seed, train_model
 
     set_seed(seed)
-    model = TactiGraphGNN(
-        hidden=settings["hidden"],
-        num_layers=settings["num_layers"],
-        heads=settings["heads"],
-        dropout=settings["dropout"],
-        feed_forward=settings["feed_forward"],
-        relation_aggr=settings["relation_aggr"],
-        conv=settings["conv"],
-        jumping_knowledge=settings["jumping_knowledge"],
-        target_mean=ratings.mean(),
-        target_sd=ratings.std(),
-        feature_stats=feature_statistics(train_graphs),
-    )
+    model = build_gnn(settings, ratings.mean(), ratings.std(), feature_statistics(train_graphs))
     print(f"{count_parameters(model):,} parameters, training on {device}", flush=True)
     # Four loader workers assemble batches while the GPU trains. This is safe
     # for memory only because PuzzleGraphs.get does not cache graphs (PyG's
@@ -695,16 +779,51 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     if args.ema:
         settings = {**settings, "ema_decay": EMA_DECAY}
         source += " + --ema"
+    if args.ablation in ABLATION_MASKS:  # hide these node features from the model
+        settings = {**settings, "masked_features": list(ABLATION_MASKS[args.ablation])}
+        source += f" + --ablation {args.ablation}"
+    if args.position_input != "graph":
+        settings = {**settings, "position_input": args.position_input}
+        source += f" + --position-input {args.position_input}"
     print(f"{run_name}: settings {source}: {settings}", flush=True)
     train_graphs, val_graphs, ratings = load_graph_samples(
         args.graph, args.workers, args.ablation, args.branches, args.train_size, graph_storage(args)
     )
+    if args.position_input != "graph":  # attach frozen Maia-2's embedding of every position node
+        train_graphs, val_graphs = with_maia_embeddings(train_graphs, val_graphs, args)
     checkpoint_path = CHECKPOINT_DIR / run_name / "best.pt"
     model, history, val_loader = train_gnn(settings, train_graphs, val_graphs, ratings, args.seed, checkpoint_path)
     (checkpoint_path.parent / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     history.to_csv(LOGS_DIR / f"{run_name}.csv", index=False)
     return predict(model, val_loader)
+
+
+def with_maia_embeddings(train_graphs, val_graphs, args: argparse.Namespace) -> tuple:
+    """Wrap the graph datasets so every graph carries Maia-2's embedding of each position node.
+
+    The embeddings are computed once per sample with the frozen pretrained
+    backbone and cached under ``cache/maia_positions/`` (see
+    ``tactigraph.hybrid``); this takes about 20 minutes for the 100k G2
+    training sample the first time.
+
+    Args:
+        train_graphs: Training graphs from ``load_graph_samples``.
+        val_graphs: Validation graphs from ``load_graph_samples``.
+        args: Options from ``parse_args`` (``graph``, ``branches``,
+            ``train_size``, ``workers``).
+
+    Returns:
+        ``(train, val)`` as ``tactigraph.hybrid.WithPositionEmbeddings``.
+    """
+    from tactigraph.hybrid import WithPositionEmbeddings, load_or_build_position_embeddings
+
+    train, val = load_samples(args.workers, args.train_size)
+    wrapped = []
+    for graphs, rows, split in ((train_graphs, train, "train"), (val_graphs, val, "val")):
+        table = load_or_build_position_embeddings(rows, split, args.graph, args.branches, processes=args.workers)
+        wrapped.append(WithPositionEmbeddings(graphs, table))
+    return tuple(wrapped)
 
 
 def tune_gnn(args: argparse.Namespace) -> None:
@@ -1109,6 +1228,140 @@ def analyze_validation(workers: int) -> None:
     print(f"analysis tables and figures -> {ANALYSIS_DIR}")
 
 
+def family_inputs(family: str) -> dict:
+    """The graphs a GNN run family was trained on, read from its name.
+
+    Args:
+        family: A run name without ``_seed<k>``, e.g. ``g2-random-aggrmax-ema``.
+
+    Returns:
+        ``{"variant": ..., "branches": ..., "ablation": ...}``: the graph
+        variant, G2's branch policy and ``"norule"`` for H1 (the only
+        ablation that changes the graphs; the feature masks and the position
+        input come from the run's ``settings.json``).
+
+    Raises:
+        SystemExit: If the name does not start with a graph variant.
+    """
+    tokens = family.split("-")
+    if tokens[0] not in GRAPH_CHOICES:
+        raise SystemExit(f"{family}: a GNN run family starts with one of {GRAPH_CHOICES}")
+    return {
+        "variant": tokens[0],
+        "branches": "random" if "random" in tokens else "forcing",
+        "ablation": "norule" if "norule" in tokens else None,
+    }
+
+
+def explain_runs(families: list, workers: int) -> None:
+    """Explainability for saved runs (``--explain``): GNN reliance, or B2's SHAP values.
+
+    For a GNN family, every checkpoint ``checkpoints/<family>_seed<k>/`` is
+    rebuilt from its ``settings.json`` (``build_gnn``) and scored on the
+    validation subsample under the conditions of
+    ``tactigraph.explain.relation_reliance`` (G2 families also on the G1
+    graphs of the same puzzles, i.e. without branches). The intact model must
+    reproduce the run's validation RMSE in ``results/metrics_val.csv``
+    (within 0.05), or the step stops. Writes
+    ``results/analysis/reliance_<family>.csv`` (one row per seed and
+    condition) and prints the mean and s.d. over seeds. ``b2`` retrains B2's
+    seed 0 with its tuned settings, checks it reproduces the saved
+    predictions, and writes ``results/analysis/b2_shap.csv``.
+
+    Args:
+        families: Run families, e.g. ``["g2-aggrmax-ema", "b2"]``.
+        workers: Processes for loading or building caches.
+    """
+    import torch
+
+    from tactigraph.explain import relation_reliance
+    from tactigraph.graphs import load_or_build_graphs
+    from tactigraph.train import device
+
+    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+    _, val = load_samples(workers)
+    metrics_path = RESULTS_DIR / "metrics_val.csv"
+    recorded_rmse = pd.read_csv(metrics_path).set_index("run")["rmse"].to_dict() if metrics_path.exists() else {}
+    for family in families:
+        if family == "b2":
+            explain_b2(workers)
+            continue
+        checkpoints = sorted(CHECKPOINT_DIR.glob(f"{family}_seed*/best.pt"))
+        if not checkpoints:
+            raise SystemExit(f"no checkpoints/{family}_seed*/best.pt")
+        inputs = family_inputs(family)
+        switches = ablation_switches(inputs["ablation"], inputs["branches"])
+        graphs = load_or_build_graphs(val, "val", inputs["variant"], processes=workers, **switches)
+        g1_graphs = None
+        if inputs["variant"] == "g2":  # the same puzzles without branches (G2's main line is G1's graph)
+            g1_graphs = load_or_build_graphs(val, "val", "g1", processes=workers, **switches)
+        tables = []
+        for checkpoint in checkpoints:
+            settings = json.loads((checkpoint.parent / "settings.json").read_text())
+            model = build_gnn(settings)
+            model.load_state_dict(torch.load(checkpoint, map_location="cpu"))
+            model.to(device)
+            scored, branchless = graphs, g1_graphs
+            if model.position_input != "graph":
+                from tactigraph.hybrid import WithPositionEmbeddings, load_or_build_position_embeddings
+
+                table = load_or_build_position_embeddings(val, "val", inputs["variant"], inputs["branches"], workers)
+                scored = WithPositionEmbeddings(graphs, table)
+                if g1_graphs is not None:
+                    g1_table = load_or_build_position_embeddings(val, "val", "g1", processes=workers)
+                    branchless = WithPositionEmbeddings(g1_graphs, g1_table)
+            result = relation_reliance(model, scored, branchless, num_workers=4)
+            result.insert(0, "run", checkpoint.parent.name)
+            # The intact model must reproduce the run's recorded validation RMSE.
+            recorded = recorded_rmse.get(checkpoint.parent.name)
+            intact = float(result.loc[result["condition"] == "nothing removed", "rmse"].iloc[0])
+            if recorded is not None and abs(intact - recorded) > 0.05:
+                raise SystemExit(f"{checkpoint.parent.name}: rebuilt model scores {intact:.2f}, recorded {recorded:.2f}")
+            tables.append(result)
+            print(result.round(1).to_string(index=False), flush=True)
+            del model
+        out = pd.concat(tables, ignore_index=True)
+        path = ANALYSIS_DIR / f"reliance_{family}.csv"
+        out.to_csv(path, index=False)
+        summary = out.groupby("condition", sort=False)[["rmse", "increase"]].agg(["mean", "std"]).round(1)
+        print(f"{family}: mean (s.d.) over {len(checkpoints)} seeds -> {path}\n{summary.to_string()}", flush=True)
+
+
+def explain_b2(workers: int) -> None:
+    """B2's SHAP values on the validation subsample (``--explain b2``).
+
+    Retrains seed 0 with the tuned settings (``results/tuning/b2_best.json``;
+    LightGBM is deterministic for a given seed), checks its predictions equal
+    ``results/preds/b2_seed0.csv``, and writes the mean absolute SHAP value of
+    every feature to ``results/analysis/b2_shap.csv``.
+
+    Args:
+        workers: Threads for LightGBM and processes for the feature cache.
+
+    Raises:
+        SystemExit: If the retrained model does not reproduce the saved predictions.
+    """
+    import numpy as np
+
+    from tactigraph.baselines import build_b2_features, predict_lightgbm, train_lightgbm
+    from tactigraph.explain import shap_importance
+
+    train, val = load_samples(workers)
+    X_train, X_val = build_b2_features(train, "train", workers), build_b2_features(val, "val", workers)
+    y_train, y_val = train["Rating"].to_numpy(dtype=float), val["Rating"].to_numpy(dtype=float)
+    params = json.loads((TUNING_DIR / "b2_best.json").read_text())
+    model = train_lightgbm(X_train, y_train, X_val, y_val, params, seed=0, threads=workers)
+    saved = pd.read_csv(PREDS_DIR / "b2_seed0.csv", dtype={"puzzle_id": str}).set_index("puzzle_id")
+    saved = saved.loc[val["PuzzleId"].astype(str), "y_pred"].to_numpy()  # in the validation order
+    gap = float(np.abs(predict_lightgbm(model, X_val) - saved).max())
+    if gap > 0.01:  # the CSV keeps two decimals
+        raise SystemExit(f"retrained B2 differs from results/preds/b2_seed0.csv by up to {gap:.3f}")
+    table = shap_importance(model, X_val)
+    path = ANALYSIS_DIR / "b2_shap.csv"
+    table.to_csv(path, index=False)
+    print(f"B2 SHAP (reproduces b2_seed0 within {gap:.4f}) -> {path}\n{table.head(20).round(1).to_string(index=False)}")
+
+
 def main(argv=None) -> None:
     """Prepare the data, score predictions, or run one experiment.
 
@@ -1127,6 +1380,9 @@ def main(argv=None) -> None:
         return
     if args.figures:
         draw_figures()
+        return
+    if args.explain:
+        explain_runs(args.explain, args.workers)
         return
     if args.describe:
         describe_puzzle(args.describe, args.graph)

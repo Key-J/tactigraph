@@ -125,7 +125,9 @@ Node features (``NODE_FEATURES``)
     the side not to move are counted as if it were their turn. These counts let the model see trapped pieces,
     flight squares and checks that the attack edges alone do not show.
     ``puzzle_to_graph(..., mobility=False)`` fills these columns with zeros
-    (same width), for the "without mobility" ablation.
+    (same width). (``run.py --ablation nomob`` no longer uses this switch: it
+    hides the columns inside the model, with ``TactiGraphGNN``'s
+    ``masked_features``, and keeps the standard graphs.)
 
 Read sizes from the constants below instead of hard-coding them; the model
 follows them automatically. ``BUILDER_VERSION`` changes whenever the content of
@@ -776,8 +778,8 @@ def puzzle_to_graph(
         variant: ``"g0"`` (s_-1 and s_0 only), ``"g1"`` (the whole solution
             line) or ``"g2"`` (G1 plus branches at the solver's decisions;
             see ``graph_positions``).
-        mobility: Fill the mobility columns (``False`` zeroes them, for the
-            ablation without mobility features).
+        mobility: Fill the mobility columns (``False`` zeroes them). The
+            mobility ablation of ``run.py`` masks them in the model instead.
         with_rule_edges: Keep the ``attacks``, ``defends`` and ``xray`` relations.
             ``False`` gives the H1 ablation: those relations are empty, but
             every node feature stays, including the rule-relation degrees, so
