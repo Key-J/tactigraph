@@ -31,6 +31,9 @@ After the milestone:
   (2026-11-04)
 - [x] Milestone report final (Overleaf `766dc3c`, 2026-11-04); frozen from
   here on, new results go to the final report (`writeup/final_submission.tex`)
+- [x] Exploration at 100k for the final report (2026-11-05): Maia-2 move
+  probabilities (3 seeds), input ablations, one relation type (3 seeds),
+  all replies, position embeddings, explainability
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -38,6 +41,61 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-05: exploration results at 100k
+
+Every run below trains on the 100k sample with max over relations and weight
+averaging, as in the milestone's Table 2, and is scored on the 30k validation
+subsample (test sets untouched). References: G1 246.0 ± 1.0, G2 Forcing
+232.5 ± 0.8, fine-tuned B3 227.5 ± 0.5. The code was on the local branch
+`explore`; each piece passed hand-derived tests, checks on real puzzles, an
+independent review and a smoke run before its first real run. It is merged
+into `main` with this entry.
+
+- **Maia-2's move probabilities on the move edges give our best model.**
+  `--move-maia` adds three numbers to every move edge: frozen Maia-2's
+  log-probability of that move at skill 1100, 1500 and 1900. G2 + move
+  probabilities: **210.9 ± 0.3** (3 seeds, Spearman 0.85); G1 + move
+  probabilities: 222.4 ± 0.3. Both beat fine-tuned B3, which fine-tunes all
+  of Maia-2, and G2 + move probabilities at 100k also beats G2 (213.0) and
+  B3 (214.7) trained on 300k (one seed each). Branches still help on top
+  (G2 vs. G1: 11.5 lower).
+  - **By theme**, it beats B3 everywhere except the three themes the idea
+    targeted, where it closes most of plain G2's gap: zugzwang 264 (G2 323,
+    B3 238), pawn endgames 266 (315, 253), quiet moves 219 (253, 218).
+  - **By rating band**, the gain is in the hard puzzles: 272 on 2000–2400
+    (G2 339, B3 316); from 800 to 1600 it is about 5 worse than B3.
+  - **Bias** +3.5 ± 5.0 (G2: −23.6).
+  - **Not a leak, but worth a paragraph in the report:** the probabilities
+    come from Maia-2's pretraining on human games, not from puzzle attempts
+    or ratings, and B3 uses the same network.
+- **Frozen Maia-2 position embeddings do not help** (`--position-input`,
+  seed 0): G2 + embeddings 236.7, G1 + embeddings 249.5, both slightly worse
+  than without; the embeddings alone, with no message passing, 284.3 (near
+  B2's 281.2).
+- **Input ablations** (G1, 3 seeds each): without the mobility counts 256.7
+  ± 0.4 (+10.7); without the degree counts 246.5 ± 0.1 (+0.5); without the
+  time step 247.2 ± 1.4 (+1.1). With H1 (rule edges off, counts kept: 250.1
+  ± 0.3), the edges and the degree counts largely substitute for each
+  other, while the mobility counts carry something the model does not
+  rebuild.
+- **One relation type instead of ten** (`--arch homogeneous`, G1, 3 seeds):
+  251.8 ± 0.9 (+5.8) with 1.2M instead of 4.2M parameters. All three seeds
+  stopped at the 40-epoch cap, so the gap may be slightly overstated.
+- **All replies when the opponent has at most 6 moves** (`--branches
+  allreplies`, G2, seed 0): 232.2 vs. 231.7 for G2's seed 0, and no gain on
+  zugzwang (326 vs. 323) or pawn endgames. A negative result.
+- **What the models rely on** (`--explain`; RMSE increase when a part is
+  removed at prediction time, mean over 3 seeds): G2 Forcing without its
+  branches +101.9, without attack edges +102.8, without defend edges +8.9,
+  without x-rays +2.0; G2 Random without its branches +44.4; G1 (max, no weight averaging)
+  without attack edges +41.9. This measures reliance, not necessity: a model
+  trained without a part can make up for it (H1). B2's largest SHAP values:
+  the number of quiet moves (neither check nor capture) in the solution (93.4
+  rating points on average), whether it ends in mate (59.0), and the summed
+  legal-move counts of the main line's pieces (49.7).
+- The README lists the new options and the commands of these runs (steps 9
+  and 10).
 
 ### 2026-11-05: milestone frozen; exploration for the final report begins
 

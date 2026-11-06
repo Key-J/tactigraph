@@ -86,6 +86,8 @@ order (rows fill in as the project progresses):
 | 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_ensembles.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme; figures, including the report's `report_results.pdf` and `report_g2_vs_b3.pdf`) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 | 7. Graph-construction figures | `uv run python run.py --figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | works: seconds; drawn from the graph builder's output for the example puzzle (Fig. 1) |
 | 8. Learning curve | `uv run python run.py --model gnn --graph g1 --arch aggrmax --ema --train-size 30000 --seed 0` (likewise `300000`); `--model b2 --train-size 30000 --seed 0` (seeds 0–2, likewise `300000`) | `results/preds/g1-aggrmax-ema-n30k_seed0.csv`, `b2-n300k_seed0.csv`, …; then step 6 | done (2026-11-03): validation RMSE at 30k / 100k / 300k training puzzles: G1 268.2 / 246.0 / 228.8 (one seed at 30k and 300k), B2 287.3 / 281.2 / 276.3 (3 seeds); G1 at 300k takes about 2.5 h. At 300k, one seed each: G2 Forcing 213.0 (`--graph g2 --arch aggrmax --ema --train-size 300000 --mmap-graphs`, about 6 h; caches larger than memory: see Graphs) and fine-tuned B3 214.7 (`--model b3 --ema --train-size 300000`, about 1 h) |
+| 9. Exploration for the final report | input ablations `--model gnn --graph g1 --arch aggrmax --ema --ablation nodeg --seed 0` (likewise `nomob`, `notime`; seeds 0–2); `--arch homogeneous --ema` (G1, seeds 0–2); `--graph g2 --branches allreplies --arch aggrmax --ema` (seed 0); Maia-2 inputs `--graph g2 --arch aggrmax --ema --move-maia --seed 0` (likewise `g1`; seeds 0–2) and `--position-input hybrid` (G1 and G2) or `maia` (G2), seed 0 | `results/preds/g2-maiamoves-aggrmax-ema_seed0.csv`, …; then step 6 | done (2026-11-05): G1 runs 20–40 min, G2 runs 1.5–3 h (about 5 min per epoch; `allreplies` builds its own graph cache first). Maia-2's move probabilities are computed once per sample: about 2 min (G1) and 8 min (G2) for the training sample. Its position embeddings: about 1 min (G1) and 3.5 min (G2), 4 GB on disk for G2's training sample; a G2 hybrid run holds about 15 GB in memory |
+| 10. Explainability | `uv run python run.py --explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | done (2026-11-05): about 30 min for these four |
 
 Hardware, run times and the exact list of runs behind each table will be added
 here as the experiments land.
@@ -143,8 +145,7 @@ that differ only in their seed. Prediction files are not committed, so each
 machine holds only its own runs: `--evaluate` and `--analyze` update the
 shared tables in `results/` in place, rescoring the runs whose files are
 present and keeping the recorded results of all others. Pull before scoring,
-then commit the updated tables. Models get wired into `run.py` as they land;
-so far: `b1`, `b2` and `gnn`.
+then commit the updated tables.
 
 - **B2** first needs its settings: `uv run python run.py --model b2 --tune`
   tries 20 LightGBM configurations on the validation subsample and saves the
@@ -208,6 +209,35 @@ so far: `b1`, `b2` and `gnn`.
   while the edges stay; the time step) by zeroing those columns after
   standardization, and use the standard graphs. Runs are named e.g.
   `g1-norule-aggrmax-ema_seed0`, `g1-nodeg-aggrmax-ema_seed0`.
+- **One relation type** (`--arch homogeneous`): a single `TransformerConv`
+  over all the edges instead of one per relation. Each edge carries its
+  relation as a one-hot code next to its own attributes (padded to a common
+  width), so the model sees the same information with under a third of the
+  parameters (1.2M instead of 4.2M). Runs are named e.g. `g1-homogeneous-ema_seed0`.
+- **All replies** (`--branches allreplies`, G2 only): Forcing branches, but
+  when the opponent has at most 6 legal replies to a tempting wrong move,
+  every reply is kept instead of 2, so a position where every move loses
+  (zugzwang) is visible. Runs are named e.g. `g2-allreplies-aggrmax-ema_seed0`.
+- **Pretrained knowledge from Maia-2** (`tactigraph/hybrid.py`), two ways,
+  both computed once by the frozen pretrained Maia-2 (the network inside B3)
+  and cached under `cache/`:
+  - `--move-maia` adds to every move edge Maia-2's log-probability of that
+    move among the legal moves of its position, at three skill levels (1100,
+    1500 and 1900), standardized with training statistics. The model learns
+    how to use the three numbers. Runs are named e.g.
+    `g2-maiamoves-aggrmax-ema_seed0`. Not yet combined with `--mmap-graphs`.
+  - `--position-input hybrid` adds a learned projection of Maia-2's
+    1024-number embedding of each position to that position's pooled vector;
+    `--position-input maia` uses the projection alone, without message
+    passing (the control). Runs are named e.g. `g2-hybrid-aggrmax-ema_seed0`
+    and `g2-maiaonly-aggrmax-ema_seed0`.
+- **Explainability** (`--explain RUN ...`, `tactigraph/explain.py`): for each
+  named run family (a run name without `_seed<k>`), scores every saved
+  checkpoint on the validation subsample with one part of the graph removed
+  at prediction time (each relation, the branches, the Maia-2 inputs) and
+  writes the RMSE increase to `results/analysis/reliance_<run>.csv`; it first
+  checks that removing nothing reproduces the recorded RMSE. `--explain b2`
+  writes B2's per-feature SHAP values to `results/analysis/b2_shap.csv`.
 
 ### Graphs
 
@@ -262,7 +292,9 @@ run flows through the modules in this order:
    The variants differ in how much of the puzzle they include: G0 is the setup
    move only, G1 adds the solution line, G2 adds tempting wrong moves.
 3. **Models**: `model.py` defines the relational graph transformer and its
-   pooling, and `train.py` trains it. The baselines it is compared against are
+   pooling, and `train.py` trains it. `hybrid.py` computes frozen Maia-2's
+   move probabilities and position embeddings for the GNN's inputs, and
+   `explain.py` measures what a trained GNN relies on. The baselines it is compared against are
    in `baselines.py` (B1: the training mean; B2: LightGBM on hand-crafted
    features) and `maia.py` (B3: the Maia-2 + GRU network at the core of the
    2025 contest winner, trained with the same loop). B3 is run twice:
@@ -283,6 +315,8 @@ tactigraph/
 │   ├── train.py        # training loop (any model + DataLoader)
 │   ├── baselines.py    # B1 (training mean), B2 (features + LightGBM)
 │   ├── maia.py         # B3 (Maia-2 + GRU, fine-tuned and from scratch)
+│   ├── hybrid.py       # frozen Maia-2 inputs for the GNN (move probabilities, embeddings)
+│   ├── explain.py      # what a trained GNN relies on; SHAP for B2
 │   └── evaluate.py     # metrics from prediction CSVs only
 ├── tests/             # pytest checks: `uv run pytest`
 ├── run.py             # entry point: data preparation and every experiment
