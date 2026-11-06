@@ -74,6 +74,7 @@ cache cannot pass silently.
 
 import multiprocessing
 import time
+from collections import deque
 from pathlib import Path
 
 import chess
@@ -95,6 +96,8 @@ from tactigraph.maia import (
     mirror_move,
 )
 
+# Chunks a worker pool may encode ahead of the backbone, per worker process (see _in_order).
+JOBS_AHEAD_PER_PROCESS = 2
 # Width of Maia-2's position embedding (its last LayerNorm).
 MAIA_EMBEDDING_DIM = 1024
 # Version of the embedding content; bump it whenever the boards or the way they
@@ -190,6 +193,33 @@ def embed_boards(backbone: torch.nn.Module, boards: np.ndarray, device: str, bat
     return torch.cat(pieces)
 
 
+def _in_order(pool, function, jobs: list, ahead: int):
+    """Yield ``function(job)`` for every job, in order, computed by ``pool``, with at most ``ahead`` jobs in flight.
+
+    Like ``pool.imap``, but bounded: ``imap`` hands out every job at once, so
+    when the consumer (here the backbone on the GPU) is slower than the
+    workers, finished chunks pile up in memory (tens of MB each, 300 chunks
+    for a 300k G2 sample). Here a new job is submitted only when an old
+    result is taken.
+
+    Args:
+        pool: A ``multiprocessing`` pool.
+        function: The worker function (picklable).
+        jobs: Its arguments, one per call.
+        ahead: Most jobs submitted but not yet yielded (at least 1).
+
+    Yields:
+        The results, in the order of ``jobs``.
+    """
+    pending = deque()
+    for job in jobs:
+        pending.append(pool.apply_async(function, (job,)))
+        if len(pending) >= max(ahead, 1):
+            yield pending.popleft().get()
+    while pending:
+        yield pending.popleft().get()
+
+
 def build_position_embeddings(
     rows: pd.DataFrame, variant: str, branch_policy: str = "forcing", processes: int = 12, device: str | None = None
 ) -> dict:
@@ -228,7 +258,8 @@ def build_position_embeddings(
     context = multiprocessing.get_context("fork")
     with context.Pool(processes, initializer=torch.set_num_threads, initargs=(1,)) as pool:
         backbone = maia_backbone(pretrained=True).to(device).eval()
-        for boards, chunk_counts in tqdm(pool.imap(_encode_puzzles, jobs), total=len(jobs), desc="Maia-2 embeddings"):
+        encoded = _in_order(pool, _encode_puzzles, jobs, JOBS_AHEAD_PER_PROCESS * processes)
+        for boards, chunk_counts in tqdm(encoded, total=len(jobs), desc="Maia-2 embeddings"):
             embeddings.append(embed_boards(backbone, boards, device))
             counts.extend(chunk_counts)
     del backbone
@@ -384,7 +415,9 @@ def build_move_probabilities(
     with context.Pool(processes, initializer=torch.set_num_threads, initargs=(1,)) as pool:
         backbone = maia_backbone(pretrained=True).to(device).eval()
         for boards, move_index, legal, chunk_counts in tqdm(
-            pool.imap(_encode_moves, jobs), total=len(jobs), desc="Maia-2 move probabilities"
+            _in_order(pool, _encode_moves, jobs, JOBS_AHEAD_PER_PROCESS * processes),
+            total=len(jobs),
+            desc="Maia-2 move probabilities",
         ):
             pieces.append(move_log_probabilities(backbone, boards, move_index, legal, device, levels))
             counts.extend(chunk_counts)

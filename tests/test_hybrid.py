@@ -8,6 +8,8 @@ the pretrained weights) equality with the embeddings B3 computes for the same
 positions. Run with ``uv run pytest``.
 """
 
+import multiprocessing
+
 import chess
 import numpy as np
 import pandas as pd
@@ -21,6 +23,7 @@ from tactigraph.hybrid import (
     MAIA_EMBEDDING_DIM,
     WithPositionEmbeddings,
     _encode_puzzles,
+    _in_order,
     embed_boards,
     maia_view,
     position_boards,
@@ -325,3 +328,35 @@ def test_move_probability_model_uses_them_and_leaves_the_default_alone():
     for bad in ({"position_input": "maia"}, {"conv": "homogeneous"}):
         with pytest.raises(ValueError):
             TactiGraphGNN(hidden=16, num_layers=1, heads=2, move_maia_levels=3, **bad)
+
+
+class _CountingPool:
+    """A stand-in for a worker pool that runs jobs at once and counts how many are submitted but not yet taken."""
+
+    def __init__(self):
+        self.in_flight, self.most_in_flight = 0, 0
+
+    def apply_async(self, function, args):
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        pool, value = self, function(*args)
+
+        class Result:
+            def get(self):
+                pool.in_flight -= 1
+                return value
+
+        return Result()
+
+
+def test_in_order_keeps_the_order_and_bounds_the_jobs_in_flight():
+    """_in_order yields every result in job order and never has more than `ahead` jobs submitted and untaken."""
+    pool = _CountingPool()
+    assert list(_in_order(pool, lambda x: x * x, list(range(10)), ahead=3)) == [x * x for x in range(10)]
+    assert pool.most_in_flight == 3 and pool.in_flight == 0
+    pool = _CountingPool()
+    assert list(_in_order(pool, abs, [-2, 1], ahead=0)) == [2, 1]  # ahead below 1 means one at a time
+    assert pool.most_in_flight == 1
+    with multiprocessing.get_context("fork").Pool(2) as real_pool:  # a real pool, results in job order
+        assert list(_in_order(real_pool, abs, [-5, 4, -3, 2, -1], ahead=2)) == [5, 4, 3, 2, 1]
+

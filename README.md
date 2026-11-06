@@ -225,7 +225,8 @@ then commit the updated tables.
     move among the legal moves of its position, at three skill levels (1100,
     1500 and 1900), standardized with training statistics. The model learns
     how to use the three numbers. Runs are named e.g.
-    `g2-maiamoves-aggrmax-ema_seed0`. Not yet combined with `--mmap-graphs`.
+    `g2-maiamoves-aggrmax-ema_seed0`. It works with `--mmap-graphs` (the
+    probabilities themselves are small: about 70 MB for the 300k G2 sample).
   - `--position-input hybrid` adds a learned projection of Maia-2's
     1024-number embedding of each position to that position's pooled vector;
     `--position-input maia` uses the projection alone, without message

@@ -213,6 +213,10 @@ def test_move_maia_option_naming_refusals_and_settings(tmp_path, monkeypatch):
 
     base = ["--model", "gnn", "--graph", "g2", "--arch", "aggrmax", "--ema", "--move-maia"]
     assert run.get_run_name(run.parse_args(base)) == "g2-maiamoves-aggrmax-ema_seed0"
+    mapped = run.parse_args(base + ["--train-size", "300000", "--mmap-graphs"])  # the 300k G2 cache is memory-mapped
+    assert mapped.mmap_graphs and run.get_run_name(mapped) == "g2-maiamoves-aggrmax-ema-n300k_seed0"
+    with pytest.raises(SystemExit):  # position embeddings stay refused there (12 GB for 300k G2)
+        run.parse_args(["--model", "gnn", "--graph", "g2", "--position-input", "hybrid", "--mmap-graphs"])
     for extra in (["--position-input", "maia"], ["--tune"]):
         with pytest.raises(SystemExit):
             run.parse_args(base + extra)

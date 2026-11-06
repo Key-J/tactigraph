@@ -316,8 +316,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--branches applies to --graph g2")
     if args.ablation and not (args.model == "gnn" or args.graphs):
         parser.error("--ablation applies to --model gnn and --graphs")
-    if args.move_maia and (args.model != "gnn" or args.tune or args.mmap_graphs):
-        parser.error("--move-maia applies to training runs of --model gnn (not to --tune or --mmap-graphs)")
+    if args.move_maia and (args.model != "gnn" or args.tune):
+        parser.error("--move-maia applies to training runs of --model gnn (not to --tune)")
     if args.move_maia and (args.position_input == "maia" or args.arch == "homogeneous"):
         parser.error("--move-maia needs piece message passing with per-relation convolutions")
     if args.ablation and args.position_input == "maia":
