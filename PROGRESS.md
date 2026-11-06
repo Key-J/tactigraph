@@ -34,6 +34,8 @@ After the milestone:
 - [x] Exploration at 100k for the final report (2026-11-05): Maia-2 move
   probabilities (3 seeds), input ablations, one relation type (3 seeds),
   all replies, position embeddings, explainability
+- [x] Learning curve, stage 2 (2026-11-06): G2 + move probabilities at 300k
+  (seed 0), and G2, B3 and G2 + move probabilities at 30k
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -41,6 +43,45 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-06: G2 + move probabilities at 300k; three models at 30k
+
+Scored on the 30k validation subsample (test sets untouched). The 100k values
+are 3-seed means; the 30k and 300k values are one seed each (seed 0). The
+code change in this push lets `--move-maia` run with `--mmap-graphs`, which
+the 300k run needs: the move probabilities themselves are small (about 70 MB
+for the 300k G2 sample), and building them now keeps at most two chunks
+per worker process in flight, instead of letting finished chunks pile up.
+
+- **G2 + move probabilities at 300k: 196.4** (MAE 149.5, Spearman 0.870,
+  bias −7.9; best of 32 epochs at epoch 27, about 7 h), against 213.0 for G2
+  and 214.7 for fine-tuned B3 at 300k. It beats B3 in every rating band but
+  800–1200 (170.3 vs. 169.2), most of all above 2000 (2000–2400: 262 vs. 299
+  for B3 and 307 for G2). Seeds 1–2 are still to run.
+- **Learning curves**, validation RMSE at 30k / 100k / 300k training puzzles:
+
+  | | 30k | 100k | 300k |
+  |---|---|---|---|
+  | G2 + move probabilities | 230.3 | 210.9 | 196.4 |
+  | Fine-tuned B3 | 254.8 | 227.5 | 214.7 |
+  | G2 Forcing | 257.4 | 232.5 | 213.0 |
+
+  The move probabilities help most when data is scarce (27.1, 21.6 and 16.5
+  better than G2), and G2 + move probabilities leads B3 at every size. B3 is
+  ahead of plain G2 at 30k and 100k but gains less from more data (27.3, then
+  12.8), so G2 passes it at 300k; that gap (1.7) rests on one seed each.
+- **What G2 + move probabilities relies on** (`--explain
+  g2-maiamoves-aggrmax-ema`, the three 100k seeds; RMSE increase when a part
+  is removed at prediction time, plain G2 in brackets): all rule edges +68.0
+  (+146.9), attack edges +42.5 (+102.8), branches +86.5 (+101.9), the move
+  probabilities set to their mean +297.0. With the probabilities the model
+  leans half as much on the rule edges, while the branches keep most of their
+  weight. The +297 overstates their share: solution moves are usually far
+  more likely than the mean over all move edges, so this setting makes every
+  solution look unnatural and the model rates puzzles about 400 points
+  harder.
+- `results/analysis/report_results.pdf` now includes G2 and B3 at 30k. The
+  README's steps 8 and 10 list these runs.
 
 ### 2026-11-05: exploration results at 100k
 
