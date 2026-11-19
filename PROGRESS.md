@@ -44,6 +44,56 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-18: the final runs, who runs what
+
+**Decisions** (for the final report):
+- No calibration. Every table reports each model's bias in its own column.
+- We won't claim an ordering of G2 and B3 at 300k. All-replies, frozen
+  embeddings and one relation type stay as single-seed results, flagged as
+  such.
+- The test sets get scored once, at the end, on one machine: B1, B2, G0, G1,
+  G2, B3, G1 + move probabilities and G2 + move probabilities at 100k (3 seeds
+  each), plus the 300k runs.
+- Every model's seeds run on one machine, as on 11-02. A model whose seed 0
+  ran on another machine is rerun from seed 0, and the comparison of the two
+  seed-0 runs shows how much the machine itself changes the results.
+
+| runs | command: `uv run python run.py` + … | run names | who | time per run on our machine |
+|---|---|---|---|---|
+| B3 at 30k | `--model b3 --ema --train-size 30000 --seed 0/1/2` | `b3-ema-n30k_seed*` | Xinyu | ~10 min |
+| B3 at 300k | `--model b3 --ema --train-size 300000 --seed 0/1/2` | `b3-ema-n300k_seed*` | Xinyu | ~53 min |
+| GATv2 | `--model gnn --graph g1 --arch gatv2 --seed 0/1/2` | `g1-gatv2_seed*` | Yuchen | ~18 min |
+| Jumping knowledge | `--model gnn --graph g1 --arch jk --seed 0/1/2` | `g1-jk_seed*` | Yuchen | ~33 min |
+| G1, G2, G2 + move probabilities at 30k | `--model gnn --graph g1/g2 --arch aggrmax --ema [--move-maia] --train-size 30000 --seed 1/2` | `…-n30k_seed*` | Jackie | 10–32 min |
+| G2 + move probabilities at 300k | `--model gnn --graph g2 --arch aggrmax --ema --move-maia --train-size 300000 --mmap-graphs --seed 1/2` | `g2-maiamoves-aggrmax-ema-n300k_seed*` | Jackie | ~7.4 h |
+
+Xinyu also uploads the 100k checkpoints the test sets need: G0, G1 and B3
+with weight averaging, seeds 0–2.
+
+**How to run**
+- Run from the latest `main` (the code is unchanged since `085d1f4`). Run
+  `uv sync` and `uv run pytest` first.
+- One run at a time, with nothing else heavy on the machine. Keep it plugged
+  in and awake.
+- A machine new to the project needs:
+  - Linux or WSL2, because the graph caches are built with `fork`;
+  - an NVIDIA GPU;
+  - about 16 GB of RAM and 15 GB of free disk;
+  - one `uv run python run.py --data` before the first run.
+- **Checks.**
+  - At epoch 1 of each seed-0 run, the validation RMSE should be near ours:
+    B3 279.6 at 30k and 223.0 at 300k, GATv2 292.3, jumping knowledge 281.1.
+    If it's more than 30 points higher, stop and tell Jackie.
+  - Seed 0's best RMSE should be within about 5 points of ours (254.8, 214.7,
+    253.4, 257.2) before you run seeds 1–2.
+- **Hand-off.**
+  - For each run, upload `results/preds/<run>.csv`, `results/logs/<run>.csv`
+    and the folder `checkpoints/<run>/` into `<your name>/<run name>/` in the
+    team Drive folder (the link is in our chat).
+  - Send Jackie the output of `git rev-parse --short HEAD`.
+  - Don't commit or push results this time: Jackie scores every run on one
+    machine.
+
 ### 2026-11-06: G2 + move probabilities at 300k; three models at 30k
 
 Scored on the 30k validation subsample (test sets untouched). The 100k values
