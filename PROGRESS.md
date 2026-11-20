@@ -36,6 +36,10 @@ After the milestone:
   all replies, position embeddings, explainability
 - [x] Learning curve, stage 2 (2026-11-06): G2 + move probabilities at 300k
   (seed 0), and G2, B3 and G2 + move probabilities at 30k
+- [x] Learning curve, stage 3 (2026-11-19): seeds 1–2 of G1, G2 and G2 + move
+  probabilities at 30k, and of G2 + move probabilities at 300k (195.4 ± 0.9);
+  B3 at 30k and 300k, GATv2 and jumping knowledge are with Xinyu and Yuchen
+  (2026-11-18 entry)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -43,6 +47,41 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-19: G2 + move probabilities at 300k on three seeds (195.4); the 30k points on three seeds
+
+Jackie's share of the final runs (2026-11-18 entry), run from `main` at
+`1249b8a` (code unchanged since `085d1f4`). Scored on the 30k validation
+subsample (test sets untouched).
+
+| model | 30k | 100k | 300k |
+|---|---|---|---|
+| G1 | 267.4 ± 0.7 | 246.0 ± 1.0 | 228.8 (1 seed) |
+| G2 Forcing | 257.2 ± 1.1 | 232.5 ± 0.8 | 213.0 (1 seed) |
+| G2 + move probabilities | 230.1 ± 0.2 | 210.9 ± 0.3 | **195.4 ± 0.9** |
+| fine-tuned B3 | 254.8 (1 seed; seeds 0–2 with Xinyu) | 227.5 ± 0.5 | 214.7 (1 seed; seeds 0–2 with Xinyu) |
+| B2 | 287.3 ± 0.3 | 281.2 ± 0.1 | 276.3 ± 0.3 |
+
+- G2 + move probabilities at 300k: seeds 196.4, 194.7 and 195.1; MAE 148.5,
+  Spearman 0.87, bias −9.3 ± 2.3. Seed 1 trained the full 40 epochs (best at
+  epoch 35, then 5 epochs without improvement, so the cap did not cut it
+  short); seed 2 stopped at epoch 31 (best at 26). Averaging the three seeds'
+  predictions gives 189.9.
+- The move probabilities' lead over G2 shrinks as data grows: 27.1 points at
+  30k, 21.6 at 100k, 17.6 at 300k (G2 at 300k is one seed).
+- At 30k, seeds 1–2 land within about 2 points of seed 0 for every model.
+- `--evaluate` and `--analyze` refreshed `results/` (summary, per-seed and
+  per-band tables, seed ensembles, the breakdowns and `report_results.pdf`).
+
+**If a run stops making progress.** A GPU driver error at 00:28 left one run
+(G2 at 30k, seed 1) stuck for 7.5 h after epoch 13: the process kept one CPU
+core at 100% while the GPU sat idle with its memory still allocated, and
+nothing more was printed. A normal stop signal does not end such a process;
+`kill -9` does, and the GPU works again afterwards. That seed was rerun from
+scratch (256.0, against 257.4 for seed 0). If your run prints nothing for
+much longer than an epoch takes, check `nvidia-smi`: 0% GPU utilization with
+the memory still held means this; kill the run with `kill -9` and rerun that
+seed.
 
 ### 2026-11-18: the final runs, who runs what
 
