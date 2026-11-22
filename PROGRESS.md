@@ -70,8 +70,10 @@ uploaded runs.
   seed 0 against the 11-03 runs. B3 and G1 land within a point of their
   11-03 seeds; G0 lands a few points lower, more than the 11-03 seed spread,
   so it's worth a look when scoring.
-- `pytest` passed on the runtime (134 tests). B3 at 30k is running; 300k
-  follows.
+- `pytest` passed on the runtime (134 tests).
+- **B3 at 30k** (`--model b3 --ema --train-size 30000`, seeds 0–2, same L4
+  runtime) is uploaded too: `b3-ema-n30k_seed0-2`. Seed 0 lands within a
+  point of Jackie's reference run; the checks passed. B3 at 300k is running.
 
 ### 2026-11-19: G2 + move probabilities at 300k on three seeds (195.4); the 30k points on three seeds
 
