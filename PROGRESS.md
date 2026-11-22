@@ -48,6 +48,31 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-11-22: Xinyu's final runs, part 1: the 100k checkpoints are in the Drive folder
+
+Status only; no results are committed (2026-11-18 entry). Jackie scores the
+uploaded runs.
+
+- **Retrained, not re-uploaded.** The 11-03 runs of G0, G1 and B3 at 100k
+  kept their checkpoints on the Colab runtime only, and that runtime is gone
+  (only the preds and logs were downloaded). So all nine were trained again
+  with the same commands (`--model gnn --graph g0/g1 --arch aggrmax --ema`,
+  `--model b3 --ema`, seeds 0–2), from `main` at `f8d0fb1`. Their validation
+  preds replace the 11-03 ones when the shared tables are rescored.
+- **Machine:** Colab L4 (24 GB). No A100 was available on 11-22. Every seed
+  of a model ran on the same L4 runtime, and B3 at 30k and 300k runs there
+  too, from seed 0.
+- **Uploaded** to `Tactigraph_Runs/Xinyu/<run>/` in the repo's layout
+  (`results/preds/<run>.csv`, `results/logs/<run>.csv`, `checkpoints/<run>/`),
+  plus the run's stdout and a `manifest.json` with file sizes:
+  `b3-ema_seed0-2`, `g1-aggrmax-ema_seed0-2`, `g0-aggrmax-ema_seed0-2`.
+- **Checks** from the 11-18 entry passed for all three models: epoch 1 and
+  seed 0 against the 11-03 runs. B3 and G1 land within a point of their
+  11-03 seeds; G0 lands a few points lower, more than the 11-03 seed spread,
+  so it's worth a look when scoring.
+- `pytest` passed on the runtime (134 tests). B3 at 30k is running; 300k
+  follows.
+
 ### 2026-11-19: G2 + move probabilities at 300k on three seeds (195.4); the 30k points on three seeds
 
 Jackie's share of the final runs (2026-11-18 entry), run from `main` at
