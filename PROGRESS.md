@@ -39,7 +39,8 @@ After the milestone:
 - [x] Learning curve, stage 3 (2026-11-19): seeds 1–2 of G1, G2 and G2 + move
   probabilities at 30k, and of G2 + move probabilities at 300k (195.4 ± 0.9);
   B3 at 30k and 300k, GATv2 and jumping knowledge are with Xinyu and Yuchen
-  (2026-11-18 entry)
+  (2026-11-18 entry); Xinyu's share and the 100k checkpoints are uploaded,
+  to be scored (2026-11-22)
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -48,7 +49,7 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
-### 2026-11-22: Xinyu's final runs, part 1: the 100k checkpoints are in the Drive folder
+### 2026-11-22: Xinyu's final runs are in the Drive folder (100k checkpoints, B3 at 30k and 300k)
 
 Status only; no results are committed (2026-11-18 entry). Jackie scores the
 uploaded runs.
@@ -73,7 +74,12 @@ uploaded runs.
 - `pytest` passed on the runtime (134 tests).
 - **B3 at 30k** (`--model b3 --ema --train-size 30000`, seeds 0–2, same L4
   runtime) is uploaded too: `b3-ema-n30k_seed0-2`. Seed 0 lands within a
-  point of Jackie's reference run; the checks passed. B3 at 300k is running.
+  point of Jackie's reference run; the checks passed.
+- **B3 at 300k** (`--model b3 --ema --train-size 300000`, seeds 0–2, same
+  runtime) is uploaded too: `b3-ema-n300k_seed0-2`. Seed 0 lands within a
+  point of Jackie's reference run; the checks passed.
+- All 15 runs are done, none flagged; about 20 compute units on the L4.
+  `<run>/manifest.json` records the commit, the GPU and the file sizes.
 
 ### 2026-11-19: G2 + move probabilities at 300k on three seeds (195.4); the 30k points on three seeds
 
