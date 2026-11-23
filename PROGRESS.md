@@ -41,6 +41,9 @@ After the milestone:
   B3 at 30k and 300k, GATv2 and jumping knowledge are with Xinyu and Yuchen
   (2026-11-18 entry); Xinyu's share and the 100k checkpoints are uploaded,
   to be scored (2026-11-22)
+- [x] Xinyu's share scored (2026-11-22): fine-tuned B3 at 30k and 300k, 3 seeds
+  each; G0, G1 and B3 at 100k retrained; every checkpoint on the test-set list
+  is now on one machine
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -48,6 +51,40 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-22: Xinyu's runs scored: B3 at 30k and 300k on three seeds; G0, G1 and B3 at 100k retrained
+
+Xinyu's 15 runs (the entry below) were checked and scored on the 30k
+validation subsample: every file matches its manifest, every prediction file
+covers exactly the 30,000 validation puzzles, each log's best epoch matches
+its predictions, the settings equal ours, and every checkpoint loads into its
+model.
+
+| model | before | now (3 seeds) |
+|---|---|---|
+| G0 at 100k | 361.0 ± 0.2 | 358.0 ± 0.6 |
+| G1 at 100k | 246.0 ± 1.0 | 246.3 ± 0.3 |
+| fine-tuned B3 at 100k | 227.5 ± 0.5 | 227.4 ± 0.1 |
+| fine-tuned B3 at 30k | 254.8 (1 seed) | 255.6 ± 1.1 |
+| fine-tuned B3 at 300k | 214.7 (1 seed) | 214.3 ± 0.3 |
+
+- The 100k runs replace the 11-03 ones, whose checkpoints are gone; the test
+  sets will use these.
+- The same seed on two machines: B3's seed 0 gives 254.74 against 254.78 at
+  30k and 214.49 against 214.74 at 300k. The other machine's two seed-0 runs
+  are kept aside, not in the tables (every model's seeds come from one
+  machine).
+- G0 lands 3 points lower than on 11-03, more than either set's seed spread,
+  while G1 and B3 don't move. The only change on G0's code path since 11-03 is
+  how the feature means and standard deviations are computed (blockwise, for
+  memory-mapped caches), which should have moved G1 too; the runs also came
+  from a different machine. No conclusion changes: G1 is 112 points better.
+- What moves in the report: G1's lead over B2 is 35.0 (was 35.2); against G1,
+  hiding the degree counts costs +0.3, the time step +0.9, removing the rule
+  edges +3.8 and hiding mobility +10.4; B3's learning curve is 255.6 / 227.4 /
+  214.3, against G2's 213.0 at 300k (one seed; no claim about their order, as
+  decided); B3's per-theme and per-band numbers move by at most 2 points.
+- `--evaluate` and `--analyze` refreshed `results/`.
 
 ### 2026-11-22: Xinyu's final runs are in the Drive folder (100k checkpoints, B3 at 30k and 300k)
 
