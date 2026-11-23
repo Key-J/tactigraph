@@ -18,6 +18,9 @@ Examples::
     uv run python run.py --model b3-scratch --seed 0
     uv run python run.py --model gnn --graph g1 --ema --seed 0               # keep an average of the weights
     uv run python run.py --model gnn --graph g2 --train-size 300000 --mmap-graphs --seed 0   # cache larger than RAM
+    uv run python run.py --predict-test --check-on-val --mmap-graphs --graph-cache-dir ~/caches   # check on validation
+    uv run python run.py --predict-test --mmap-graphs --graph-cache-dir ~/caches  # once, at the end: the test sets
+    uv run python run.py --evaluate-test               # once, after that: score them
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
 reuse them), then writes the split sizes and rating histograms to
@@ -25,13 +28,18 @@ reuse them), then writes the split sizes and rating histograms to
 predictions for the 30k validation subsample to
 ``results/preds/<run name>.csv`` with columns ``puzzle_id, y_pred``.
 ``--evaluate`` scores every such file with ``tactigraph.evaluate`` and writes
-the metric tables to ``results/``. The test sets are scored only once, at the
-end of the project, so no command here predicts them yet.
+the metric tables to ``results/``. The two held-out test sets are scored only
+once, at the end of the project: ``--predict-test`` predicts them with every
+run of ``TEST_MODELS`` (into ``results/preds_test/``, without computing any
+metric), and ``--evaluate-test`` scores those predictions once.
 """
 
 import argparse
 import json
 import os
+import re
+import subprocess
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -120,6 +128,42 @@ RESULTS_DIR = Path(__file__).parent / "results"
 PREDS_DIR = RESULTS_DIR / "preds"
 TUNING_DIR = RESULTS_DIR / "tuning"
 
+# The runs scored on the held-out test sets (decided 2026-11-18, PROGRESS): the
+# main models of both families at 100k, three seeds each, and the 300k runs.
+# Every one is predicted on both test sets, and nothing else is.
+TEST_MODELS = {
+    "b1": (0,),
+    "b2": (0, 1, 2),
+    "g0-aggrmax-ema": (0, 1, 2),
+    "g1-aggrmax-ema": (0, 1, 2),
+    "g2-aggrmax-ema": (0, 1, 2),
+    "b3-ema": (0, 1, 2),
+    "g1-maiamoves-aggrmax-ema": (0, 1, 2),
+    "g2-maiamoves-aggrmax-ema": (0, 1, 2),
+    "b2-n300k": (0, 1, 2),
+    "g1-aggrmax-ema-n300k": (0,),
+    "g2-aggrmax-ema-n300k": (0,),
+    "b3-ema-n300k": (0, 1, 2),
+    "g2-maiamoves-aggrmax-ema-n300k": (0, 1, 2),
+}
+# Model pairs for the check that the Maia-2-based models keep their advantage on
+# new puzzles (tactigraph.heldout.pair_gaps): the gap is the first model's RMSE
+# minus the second's, on each test set.
+TEST_PAIRS = (
+    ("b3-ema", "g2-aggrmax-ema"),
+    ("g2-maiamoves-aggrmax-ema", "g2-aggrmax-ema"),
+    ("g2-maiamoves-aggrmax-ema", "b3-ema"),
+    ("g2-maiamoves-aggrmax-ema-n300k", "b3-ema-n300k"),
+)
+TEST_PREDS_DIR = RESULTS_DIR / "preds_test"
+PREDICTION_TOLERANCE = 0.01  # B2 retrained on the CPU: exact up to the files' two decimals
+# A checkpoint reloaded for the test step must reproduce its validation
+# predictions within this many rating points. GPU arithmetic moves them by a few
+# hundredths (cuDNN may use TF32 in Maia-2's convolutions, kernels depend on the
+# batch size, and some runs were trained on another GPU); a wrong input, a
+# misaligned table or a wrong checkpoint moves them by tens of points.
+CHECKPOINT_TOLERANCE = 0.5
+
 
 def parse_args(argv=None) -> argparse.Namespace:
     """Parse the command-line options of a run.
@@ -131,7 +175,9 @@ def parse_args(argv=None) -> argparse.Namespace:
         The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
         ``evaluate``, ``analyze``, ``figures``, ``model``, ``graph``, ``branches``,
         ``ablation``, ``arch``, ``tune``, ``ema``, ``train_size``,
-        ``mmap_graphs``, ``graph_cache_dir``, ``seed`` and ``workers``.
+        ``mmap_graphs``, ``graph_cache_dir``, ``predict_test``,
+        ``check_on_val``, ``keep_test_caches``, ``evaluate_test``, ``seed``
+        and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -281,6 +327,39 @@ def parse_args(argv=None) -> argparse.Namespace:
             "edges' features (tactigraph.hybrid); run names get -maiamoves"
         ),
     )
+    parser.add_argument(
+        "--predict-test",
+        action="store_true",
+        help=(
+            "once, at the very end: predict both held-out test sets with every run of TEST_MODELS, from their "
+            "checkpoints (B2 is retrained and checked first) -> results/preds_test/<split>/<run>.csv; "
+            "computes no metric; resumable (existing files are kept)"
+        ),
+    )
+    parser.add_argument(
+        "--check-on-val",
+        action="store_true",
+        help=(
+            "with --predict-test: run the whole step on the validation subsample instead, and stop unless every "
+            "run reproduces its saved predictions (touches no test puzzle)"
+        ),
+    )
+    parser.add_argument(
+        "--keep-test-caches",
+        action="store_true",
+        help=(
+            "with --predict-test: keep the test sets' graph caches (by default each is deleted once its models "
+            "are done; the two G2 caches alone need about 43 GB)"
+        ),
+    )
+    parser.add_argument(
+        "--evaluate-test",
+        action="store_true",
+        help=(
+            "once, after --predict-test: score the test predictions -> results/metrics_test*.csv, "
+            "results/analysis/test_shift.csv and test_pairs.csv; refuses to score a second time"
+        ),
+    )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
     parser.add_argument(
         "--workers",
@@ -298,6 +377,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         or args.figures
         or args.describe
         or args.explain
+        or args.predict_test
+        or args.evaluate_test
     )
     if not standalone and args.model is None:
         parser.error("choose a model with --model, or a standalone step such as --data or --evaluate (see --help)")
@@ -307,8 +388,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--train-size must be positive")
     if args.train_size != TRAIN_SAMPLE and (args.tune or (standalone and not args.graphs)):
         parser.error("--train-size applies to training runs and --graphs (searches stay on the default sample)")
-    if (args.mmap_graphs or args.graph_cache_dir) and not (args.model == "gnn" or args.graphs):
-        parser.error("--mmap-graphs and --graph-cache-dir apply to --model gnn and --graphs")
+    if (args.mmap_graphs or args.graph_cache_dir) and not (args.model == "gnn" or args.graphs or args.predict_test):
+        parser.error("--mmap-graphs and --graph-cache-dir apply to --model gnn, --graphs and --predict-test")
+    if (args.check_on_val or args.keep_test_caches) and not args.predict_test:
+        parser.error("--check-on-val and --keep-test-caches apply to --predict-test")
+    if args.predict_test and args.evaluate_test:
+        parser.error("run --predict-test first and --evaluate-test after it, as two steps")
+    if args.predict_test and not args.mmap_graphs:
+        parser.error("--predict-test needs --mmap-graphs: the test sets' graph caches are larger than memory")
     if args.position_input != "graph" and (args.model != "gnn" or args.tune or args.mmap_graphs):
         parser.error("--position-input applies to training runs of --model gnn (not to --tune or --mmap-graphs)")
     if args.branches != "forcing" and args.graph != "g2":
@@ -1448,6 +1535,556 @@ def explain_b2(workers: int) -> None:
     print(f"B2 SHAP (reproduces b2_seed0 within {gap:.4f}) -> {path}\n{table.head(20).round(1).to_string(index=False)}")
 
 
+# ---------------------------------------------------------------------------
+# Held-out test sets: predicted and scored once, at the very end
+# ---------------------------------------------------------------------------
+
+# Size of one cached graph, in bytes (measured on the compact caches of
+# 2026-11: G2 Forcing 53 KB, G1 14 KB; G0 from its single-file cache), with a
+# margin. Used to refuse a test-set run that would fill the disk halfway.
+GRAPH_BYTES_PER_PUZZLE = {"g0": 12_000, "g1": 16_000, "g2": 56_000}
+TEST_CHECK_REPORT = "test_step_check.csv"  # in results/analysis/, from --check-on-val
+TEST_CHECK_RECORD = "test_step_check.json"  # its outcome, commit and runs; --predict-test requires it
+
+
+def heldout_run_names() -> list:
+    """Every run scored on the test sets (``TEST_MODELS``), in a fixed order.
+
+    Returns:
+        Run names such as ``g1-aggrmax-ema_seed0``.
+    """
+    return [f"{family}_seed{seed}" for family, seeds in TEST_MODELS.items() for seed in seeds]
+
+
+def run_train_size(run_name: str) -> int:
+    """The training-sample size a run was trained on, read from its name.
+
+    Args:
+        run_name: e.g. ``b2-n300k_seed1`` (300,000) or ``b2_seed1`` (the default size).
+
+    Returns:
+        The number of training puzzles.
+    """
+    match = re.search(r"-n(\d+)(k?)$", run_family(run_name))
+    if match is None:
+        return TRAIN_SAMPLE
+    return int(match.group(1)) * (1000 if match.group(2) else 1)
+
+
+def model_kind(run_name: str) -> str:
+    """What a run is, for the test step: ``"b1"``, ``"b2"``, ``"b3"``, or its graph variant.
+
+    Args:
+        run_name: e.g. ``b3-ema_seed0`` or ``g2-maiamoves-aggrmax-ema-n300k_seed2``.
+
+    Returns:
+        ``"b1"``, ``"b2"``, ``"b3"`` (fine-tuned B3), or ``"g0"``/``"g1"``/``"g2"``.
+
+    Raises:
+        SystemExit: For a run the test step does not handle (B3 from scratch,
+            ablations, other branch policies or Maia-2 position embeddings,
+            none of which is on the list).
+    """
+    family = run_family(run_name)
+    head = family.split("-")[0]
+    if head in ("b1", "b2") or (head == "b3" and "scratch" not in family):
+        return head
+    inputs = family_inputs(family)
+    if inputs["ablation"] is not None or inputs["branches"] != "forcing":
+        raise SystemExit(f"{run_name}: the test step handles the plain G0/G1/G2 Forcing graphs only")
+    if any(name in family.split("-") for name in POSITION_INPUT_NAMES.values()):
+        raise SystemExit(f"{run_name}: the test step does not attach Maia-2 position embeddings")
+    return inputs["variant"]
+
+
+def load_checkpoint(run_name: str, checkpoint_dir=CHECKPOINT_DIR) -> tuple:
+    """Rebuild a saved GNN or B3 run from ``<checkpoint_dir>/<run>/`` (settings and best weights).
+
+    The weights hold everything a prediction needs (target mean and scale,
+    feature statistics), so no training data is read.
+
+    Args:
+        run_name: A GNN or fine-tuned B3 run.
+        checkpoint_dir: Root folder of the checkpoints.
+
+    Returns:
+        ``(model, settings)``: the model on the CPU in evaluation mode, and its
+        settings dict.
+
+    Raises:
+        SystemExit: For a GNN that needs Maia-2 position embeddings (not
+            supported by the test step).
+    """
+    import torch
+
+    folder = Path(checkpoint_dir) / run_name
+    settings = json.loads((folder / "settings.json").read_text())
+    if model_kind(run_name) == "b3":
+        from tactigraph.maia import MaiaGRU
+
+        # pretrained=False: the backbone's weights come from the checkpoint, not a download
+        model = MaiaGRU(
+            pretrained=False,
+            gru_hidden=settings["gru_hidden"],
+            dropout=settings["dropout"],
+            aux_weight=settings["aux_weight"],
+        )
+    else:
+        if settings.get("position_input", "graph") != "graph":
+            raise SystemExit(f"{run_name}: the test step does not attach Maia-2 position embeddings")
+        model = build_gnn(settings)
+    model.load_state_dict(torch.load(folder / "best.pt", map_location="cpu"))
+    return model.eval(), settings
+
+
+def train_b2_for_test(run_names: list, workers: int, reference_dir=PREDS_DIR) -> dict:
+    """Retrain the B2 runs with their tuned settings, each checked against its saved predictions.
+
+    B2's LightGBM models were not saved, but training is deterministic for a
+    given seed and thread count, so each run is retrained (with
+    ``results/tuning/b2_best.json`` and its training-sample size) and must
+    reproduce its validation predictions in ``reference_dir`` before it may
+    predict a test set. Its training features come from the caches the
+    original runs used.
+
+    Args:
+        run_names: B2 runs, e.g. ``["b2_seed0", "b2-n300k_seed2"]``.
+        workers: Threads for LightGBM and processes for the feature caches
+            (use the default, as the B2 runs did).
+        reference_dir: Folder of the saved validation predictions.
+
+    Returns:
+        ``{run name: trained model}``.
+
+    Raises:
+        SystemExit: If a retrained model differs from its saved predictions by
+            more than ``PREDICTION_TOLERANCE``.
+    """
+    from tactigraph.baselines import build_b2_features, predict_lightgbm, train_lightgbm
+    from tactigraph.heldout import prediction_gap
+
+    params = json.loads((TUNING_DIR / "b2_best.json").read_text())
+    models = {}
+    for size in sorted({run_train_size(name) for name in run_names}):
+        train, val = load_samples(workers, size)
+        X_train, X_val = build_b2_features(train, "train", workers), build_b2_features(val, "val", workers)
+        y_train, y_val = train["Rating"].to_numpy(dtype=float), val["Rating"].to_numpy(dtype=float)
+        for name in (name for name in run_names if run_train_size(name) == size):
+            seed = int(name.rsplit("_seed", 1)[1])
+            model = train_lightgbm(X_train, y_train, X_val, y_val, params, seed=seed, threads=workers)
+            again = pd.DataFrame({"puzzle_id": val["PuzzleId"].astype(str), "y_pred": predict_lightgbm(model, X_val)})
+            gap = prediction_gap(again, read_predictions(Path(reference_dir) / f"{name}.csv"))
+            if gap > PREDICTION_TOLERANCE:
+                raise SystemExit(f"{name}: retrained B2 differs from its saved predictions by up to {gap:.3f}")
+            print(f"{name}: retrained, reproduces its validation predictions within {gap:.4f}", flush=True)
+            models[name] = model
+    return models
+
+
+def predict_test_sets(
+    splits: dict,
+    run_names: list,
+    out_dir=None,
+    checkpoint_dir=CHECKPOINT_DIR,
+    storage: dict = None,
+    workers: int = 1,
+    keep_caches: bool = False,
+    b2_models: dict = None,
+    move_cache_dir=None,
+    feature_cache_dir=None,
+) -> tuple:
+    """Predict every run on every evaluation set, with the code that made the validation predictions.
+
+    Per evaluation set, the runs go in this order: B1 (the training mean); B3
+    (straight from the puzzles); then one graph variant at a time (G0, G1,
+    G2): its graphs are built or loaded once (``load_or_build_graphs`` with
+    ``storage``), B2 reads its node summaries from the G1 graphs, every
+    checkpoint of that variant predicts them (with Maia-2's move
+    probabilities attached for ``--move-maia`` runs), and then, for a test
+    split, the variant's cache is deleted unless ``keep_caches`` (also when
+    every run of the variant was already done, so a resumed run never leaves
+    a large cache behind). Runs whose prediction file already exists in
+    ``out_dir`` are skipped, so the step can be resumed.
+
+    Args:
+        splits: ``{split name: puzzles}``, e.g. ``{"test_new": rows}``; rows
+            from ``select_puzzles`` (columns ``PuzzleId``, ``FEN``, ``Moves``).
+        run_names: Runs to predict (see ``model_kind``).
+        out_dir: Folder for ``<split>/<run>.csv``; ``None`` writes nothing and
+            returns the predictions instead (the validation check).
+        checkpoint_dir: Root folder of the checkpoints.
+        storage: ``cache_dir`` and ``mmap`` for the graph caches (from
+            ``graph_storage``).
+        workers: Processes for building graphs and features.
+        keep_caches: Keep the test splits' graph caches.
+        b2_models: ``{run: model}`` from ``train_b2_for_test``, for the B2 runs.
+        move_cache_dir: Folder for the move-probability tables; ``None`` keeps
+            ``tactigraph.hybrid``'s default.
+        feature_cache_dir: Folder for B2's feature tables; ``None`` keeps
+            ``tactigraph.baselines``' default.
+
+    Returns:
+        ``(predictions, timings)``: ``{split: {run: DataFrame}}`` when
+        ``out_dir`` is ``None`` (otherwise ``{split: {}}``: the files hold
+        them), and one dict per run and split with the seconds its prediction
+        took.
+    """
+    import gc
+
+    import torch
+    from torch_geometric.loader import DataLoader
+
+    from tactigraph.baselines import build_b2_features, predict_lightgbm, predict_training_mean
+    from tactigraph.graphs import CACHE_DIR, graph_cache_path, load_or_build_graphs
+    from tactigraph.heldout import TEST_SPLITS, remove_test_graph_cache
+    from tactigraph.hybrid import WithMoveProbabilities, load_or_build_move_probabilities
+    from tactigraph.maia import MaiaPuzzles, maia_loader
+    from tactigraph.train import device, predict
+
+    storage = storage or {}
+    move_kwargs = {"cache_dir": move_cache_dir} if move_cache_dir is not None else {}
+    feature_kwargs = {"feature_cache_dir": feature_cache_dir} if feature_cache_dir is not None else {}
+    kinds = {name: model_kind(name) for name in run_names}
+    predictions, timings = {}, []
+    for split, rows in splits.items():
+        predictions[split] = {}
+
+        def pending(kind: str) -> list:
+            names = [name for name in run_names if kinds[name] == kind]
+            return [name for name in names if out_dir is None or not (Path(out_dir) / split / f"{name}.csv").exists()]
+
+        def keep(name: str, frame: pd.DataFrame, started: float) -> None:
+            timings.append({"split": split, "run": name, "seconds": round(time.time() - started, 1)})
+            if out_dir is None:
+                predictions[split][name] = frame
+            else:
+                write_predictions(frame["puzzle_id"], frame["y_pred"], Path(out_dir) / split / f"{name}.csv")
+            print(f"{split} {name}: {len(frame):,} predictions ({timings[-1]['seconds']:.0f} s)", flush=True)
+
+        for name in pending("b1"):
+            started = time.time()
+            train, _ = load_samples(workers, run_train_size(name))
+            keep(name, predict_training_mean(train, rows), started)
+        for name in pending("b3"):
+            started = time.time()
+            model, settings = load_checkpoint(name, checkpoint_dir)
+            loader = maia_loader(MaiaPuzzles(rows), 2 * settings["batch_size"], workers=LOADER_WORKERS)
+            keep(name, predict(model.to(device), loader), started)
+            del model, loader
+        for variant in GRAPH_CHOICES:
+            names = pending(variant)
+            b2_names = pending("b2") if variant == "g1" else []
+            if names or b2_names:
+                graphs = load_or_build_graphs(rows, split, variant, processes=workers, **storage)
+                if b2_names:  # B2's node summaries come from these G1 graphs
+                    started = time.time()
+                    features = build_b2_features(rows, split, workers, graph_kwargs=storage, **feature_kwargs)
+                    ids = rows["PuzzleId"].astype(str).to_numpy()
+                    for name in b2_names:
+                        y_pred = predict_lightgbm(b2_models[name], features)
+                        keep(name, pd.DataFrame({"puzzle_id": ids, "y_pred": y_pred}), started)
+                        started = time.time()
+                    del features
+                moves = None
+                for name in names:
+                    started = time.time()
+                    model, settings = load_checkpoint(name, checkpoint_dir)
+                    dataset = graphs
+                    if model.move_maia_levels:  # the run's Maia-2 move probabilities on every move edge
+                        if moves is None:
+                            moves = load_or_build_move_probabilities(rows, split, variant, processes=workers, **move_kwargs)
+                        dataset = WithMoveProbabilities(graphs, moves)
+                    loader = DataLoader(dataset, batch_size=2 * settings["batch_size"], num_workers=LOADER_WORKERS)
+                    keep(name, predict(model.to(device), loader), started)
+                    del model, loader, dataset
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                # Drop every reference to the memory-mapped parts before deleting them: Linux frees a
+                # deleted file's space only once nothing maps it any more.
+                del graphs, moves
+                gc.collect()
+            if split in TEST_SPLITS and not keep_caches:
+                path = graph_cache_path(split, len(rows), variant, cache_dir=storage.get("cache_dir", CACHE_DIR))
+                removed = remove_test_graph_cache(path, split)
+                if removed:
+                    print(f"{split} {variant}: deleted its graph cache ({len(removed)} files)", flush=True)
+    return predictions, timings
+
+
+def git_state() -> dict:
+    """The commit the code runs from, and whether the code differs from it.
+
+    Only code counts (``run.py``, ``tactigraph/``, ``pyproject.toml``,
+    ``uv.lock``), including new untracked files there; result tables change
+    during a batch and do not.
+
+    Returns:
+        ``{"commit": <hash or "unknown">, "code_changes": bool or None}``.
+    """
+    here = Path(__file__).resolve().parent
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=here, capture_output=True, text=True, check=True)
+        status = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all", "--", "run.py", "tactigraph", "pyproject.toml", "uv.lock"],
+            cwd=here,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return {"commit": commit.stdout.strip(), "code_changes": bool(status.stdout.strip())}
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": "unknown", "code_changes": None}
+
+
+def heldout_fingerprints(run_names: list) -> dict:
+    """SHA-256 of everything the test predictions depend on besides the code.
+
+    Args:
+        run_names: The runs of the test step.
+
+    Returns:
+        ``{path relative to the repo: SHA-256}`` for every checkpoint, B2's
+        settings and B2's reference predictions (which its retraining must
+        reproduce).
+    """
+    from tactigraph.heldout import file_fingerprint
+
+    here = Path(__file__).resolve().parent
+    paths = [CHECKPOINT_DIR / name / "best.pt" for name in run_names if model_kind(name) not in ("b1", "b2")]
+    if any(model_kind(name) == "b2" for name in run_names):
+        paths.append(TUNING_DIR / "b2_best.json")
+        paths += [PREDS_DIR / f"{name}.csv" for name in run_names if model_kind(name) == "b2"]
+    return {str(path.resolve().relative_to(here)): file_fingerprint(path) for path in paths}
+
+
+def check_free_disk(splits: dict, storage: dict, keep_caches: bool) -> None:
+    """Refuse to start a test-set run that would run out of disk for its graph caches.
+
+    Args:
+        splits: ``{split: puzzles}``.
+        storage: Graph-cache options (``cache_dir``).
+        keep_caches: Whether the caches are kept (then they all add up).
+
+    Raises:
+        SystemExit: If the cache folder's free space is below the estimate
+            (``GRAPH_BYTES_PER_PUZZLE``) plus 2 GB.
+    """
+    import shutil
+
+    from tactigraph.graphs import CACHE_DIR
+
+    root = Path(storage.get("cache_dir", CACHE_DIR))
+    root.mkdir(parents=True, exist_ok=True)
+    sizes = [len(rows) * per for rows in splits.values() for per in GRAPH_BYTES_PER_PUZZLE.values()]
+    needed = (sum(sizes) if keep_caches else max(sizes)) + 2 * 1024**3
+    free = shutil.disk_usage(root).free
+    if free < needed:
+        raise SystemExit(f"{root}: {free / 1024**3:.0f} GB free, the test caches need about {needed / 1024**3:.0f} GB")
+    print(f"graph caches at {root}: {free / 1024**3:.0f} GB free, about {needed / 1024**3:.0f} GB needed", flush=True)
+
+
+def run_predict_test(args: argparse.Namespace) -> None:
+    """``--predict-test``: predict both test sets with every run of ``TEST_MODELS`` (once).
+
+    With ``--check-on-val`` the whole step runs on the validation subsample
+    instead, and every builder runs from scratch: graph caches, move
+    probabilities and B2's features go to an empty folder next to the graph
+    caches (deleted afterwards), exactly as they will for the test sets. No
+    test puzzle is read and nothing is written to ``results/preds_test/``.
+    Every run must reproduce its saved predictions (B1 and B2 within
+    ``PREDICTION_TOLERANCE``, checkpoints within ``CHECKPOINT_TOLERANCE``);
+    the gaps and timings go to ``results/analysis/test_step_check.csv`` and
+    the outcome, commit and runs to ``test_step_check.json``.
+
+    Without it, the step refuses to start unless that check passed for the
+    same runs on the commit the code is at now, with no uncommitted code
+    changes then or now; unless every checkpoint and B2 reference file is
+    present; and unless the disk can hold the graph caches. The predictions
+    go to ``results/preds_test/<split>/<run>.csv`` with a ``manifest.json``
+    (commit, start and end times, test-set sizes, SHA-256 of every
+    checkpoint and B2 input); a resumed run must find the same fingerprints.
+
+    Args:
+        args: Options from ``parse_args`` (``check_on_val``,
+            ``keep_test_caches``, ``mmap_graphs``, ``graph_cache_dir``,
+            ``workers``).
+
+    Raises:
+        SystemExit: If a requirement is not met, or a run fails the check.
+    """
+    import shutil
+
+    from tactigraph.graphs import CACHE_DIR
+    from tactigraph.heldout import TEST_SPLITS, prediction_gap
+
+    names = heldout_run_names()
+    state = git_state()
+    record_path = ANALYSIS_DIR / TEST_CHECK_RECORD
+    if not args.check_on_val:
+        record = json.loads(record_path.read_text()) if record_path.exists() else {}
+        problems = []
+        if not record.get("passed"):
+            problems.append("--check-on-val has not passed")
+        if record.get("runs") != names:
+            problems.append("the check covered other runs")
+        if record.get("commit") != state["commit"] or record.get("code_changes") or state["code_changes"]:
+            problems.append("the check must run on the committed code the test step runs on (commit first)")
+        if problems:
+            raise SystemExit(f"refusing to predict the test sets ({record_path}): " + "; ".join(problems))
+    missing = [
+        f"checkpoints/{name}/best.pt"
+        for name in names
+        if model_kind(name) not in ("b1", "b2") and not (CHECKPOINT_DIR / name / "best.pt").exists()
+    ]
+    needs_reference = names if args.check_on_val else [name for name in names if model_kind(name) == "b2"]
+    missing += [f"results/preds/{name}.csv" for name in needs_reference if not (PREDS_DIR / f"{name}.csv").exists()]
+    if missing:
+        raise SystemExit("missing, so the test step cannot start: " + ", ".join(missing))
+    storage = graph_storage(args)
+    if args.check_on_val:
+        b2_models = train_b2_for_test([name for name in names if model_kind(name) == "b2"], args.workers)
+        started = time.time()
+        _, val = load_samples(args.workers)
+        scratch = Path(storage.get("cache_dir", CACHE_DIR)) / f"check_on_val_{time.strftime('%Y%m%d_%H%M%S')}"
+        try:
+            predictions, timings = predict_test_sets(
+                {"val": val},
+                names,
+                None,
+                storage={**storage, "cache_dir": scratch / "graphs"},
+                workers=args.workers,
+                b2_models=b2_models,
+                move_cache_dir=scratch / "moves",
+                feature_cache_dir=scratch / "features",
+            )
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        seconds = {row["run"]: row["seconds"] for row in timings}
+        report = pd.DataFrame(
+            [
+                {
+                    "run": name,
+                    "max_gap": round(prediction_gap(predictions["val"][name], read_predictions(PREDS_DIR / f"{name}.csv")), 4),
+                    "tolerance": PREDICTION_TOLERANCE if model_kind(name) in ("b1", "b2") else CHECKPOINT_TOLERANCE,
+                    "seconds": seconds[name],
+                }
+                for name in names
+            ]
+        )
+        report["ok"] = report["max_gap"] <= report["tolerance"]
+        passed = bool(report["ok"].all())
+        ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+        report.to_csv(ANALYSIS_DIR / TEST_CHECK_REPORT, index=False)
+        minutes = (time.time() - started) / 60
+        record = {**state, "passed": passed, "runs": names, "finished": time.strftime("%Y-%m-%d %H:%M:%S"), "minutes": round(minutes)}
+        record_path.write_text(json.dumps(record, indent=2) + "\n")
+        print(report.to_string(index=False))
+        print(f"whole step on {len(val):,} validation puzzles, every input rebuilt: {minutes:.0f} min")
+        if not passed:
+            raise SystemExit(f"{(~report['ok']).sum()} runs do not reproduce their validation predictions")
+        print("check passed: every run reproduces its validation predictions (see the tolerance column)")
+        return
+    puzzles = load_puzzles(processes=args.workers)
+    splits = {split: select_puzzles(puzzles, split) for split in TEST_SPLITS}
+    del puzzles
+    check_free_disk(splits, storage, args.keep_test_caches)
+    manifest = {
+        **state,
+        "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "test_sets": {split: len(rows) for split, rows in splits.items()},
+        "fingerprints": heldout_fingerprints(names),
+    }
+    TEST_PREDS_DIR.mkdir(parents=True, exist_ok=True)
+    manifest_path = TEST_PREDS_DIR / "manifest.json"
+    if manifest_path.exists():  # resuming: same inputs, and keep the first start time
+        earlier = json.loads(manifest_path.read_text())
+        if earlier.get("fingerprints") != manifest["fingerprints"] or earlier.get("commit") != manifest["commit"]:
+            raise SystemExit(f"{manifest_path}: an earlier run used other checkpoints or code; not mixing them")
+        manifest["started"] = earlier.get("started", manifest["started"])
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    b2_models = train_b2_for_test([name for name in names if model_kind(name) == "b2"], args.workers)
+    predict_test_sets(
+        splits,
+        names,
+        TEST_PREDS_DIR,
+        storage=storage,
+        workers=args.workers,
+        keep_caches=args.keep_test_caches,
+        b2_models=b2_models,
+    )
+    for split, rows in splits.items():  # every file complete before the step counts as done
+        for name in names:
+            frame = read_predictions(TEST_PREDS_DIR / split / f"{name}.csv")
+            if len(frame) != len(rows):
+                raise SystemExit(f"{split}/{name}.csv has {len(frame):,} rows, expected {len(rows):,}")
+    manifest["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"test predictions -> {TEST_PREDS_DIR} ({len(names)} runs x {len(splits)} test sets)")
+
+
+def evaluate_test_sets(preds_dir=TEST_PREDS_DIR, out_dir=RESULTS_DIR, workers: int = 1, run_names=None) -> pd.DataFrame:
+    """``--evaluate-test``: score the test predictions, once.
+
+    Writes ``metrics_test_summary.csv`` (mean and s.d. over seeds, per model
+    and test set) and ``metrics_test_bands.csv`` under ``out_dir``, and under
+    ``out_dir/analysis/``: ``test_shift.csv`` (``tactigraph.heldout.shift_table``)
+    and ``test_pairs.csv`` (``tactigraph.heldout.pair_gaps`` for
+    ``TEST_PAIRS``); ``metrics_test.csv`` (one row per run and test set) is
+    written last, since its presence marks the test sets as scored.
+
+    Args:
+        preds_dir: Folder with ``<split>/<run>.csv`` from ``--predict-test``.
+        out_dir: Where the tables go (``results/``).
+        workers: Processes to use if the split table has to be built.
+        run_names: Runs to score; ``None`` means every run of ``TEST_MODELS``.
+
+    Returns:
+        The summary table.
+
+    Raises:
+        SystemExit: If the test sets were already scored (``metrics_test.csv``
+            exists), or a prediction file is missing.
+    """
+    from tactigraph.heldout import TEST_SPLITS, pair_gaps, shift_table
+
+    out_dir, preds_dir = Path(out_dir), Path(preds_dir)
+    target = out_dir / "metrics_test.csv"
+    if target.exists():
+        raise SystemExit(f"{target} exists: the test sets are scored once (delete it only to redo a failed scoring)")
+    names = run_names or heldout_run_names()
+    missing = [f"{split}/{name}.csv" for split in TEST_SPLITS for name in names if not (preds_dir / split / f"{name}.csv").exists()]
+    if missing:
+        raise SystemExit(f"{len(missing)} test prediction files are missing, e.g. {missing[0]}; run --predict-test")
+    puzzles = load_puzzles(processes=workers)
+    rows, bands = [], []
+    for split in TEST_SPLITS:
+        evaluation_set = select_puzzles(puzzles, split)
+        for name in names:
+            metrics, by_band = score_run(preds_dir / split / f"{name}.csv", evaluation_set)
+            rows.append({"run": name, "split": split, **metrics})
+            bands.append(by_band.reset_index(names="band").assign(run=name, split=split))
+    metrics = pd.DataFrame(rows)
+    summary = pd.concat(
+        [summarize_runs(metrics[metrics["split"] == split].set_index("run")).assign(split=split) for split in TEST_SPLITS]
+    )
+    summary = summary.rename_axis("model").reset_index()
+    families = list(dict.fromkeys(run_family(name) for name in names))
+    shift = shift_table(metrics, families)
+    shift = shift.round(1).assign(followed=shift["followed"].round(3))
+    gaps = pair_gaps(summary, [pair for pair in TEST_PAIRS if set(pair) <= set(families)]).round(1)
+    (out_dir / "analysis").mkdir(parents=True, exist_ok=True)
+    summary.round(2).to_csv(out_dir / "metrics_test_summary.csv", index=False)
+    pd.concat(bands)[["run", "split", "band", "n", "rmse", "mae", "bias"]].round(1).to_csv(
+        out_dir / "metrics_test_bands.csv", index=False
+    )
+    shift.to_csv(out_dir / "analysis" / "test_shift.csv")
+    gaps.to_csv(out_dir / "analysis" / "test_pairs.csv", index=False)
+    metrics.round(4).to_csv(target, index=False)  # last: it marks the test sets as scored
+    print(summary.pivot(index="model", columns="split", values="rmse_mean").round(1).to_string())
+    print(f"test metric tables -> {out_dir}")
+    return summary
+
+
 def main(argv=None) -> None:
     """Prepare the data, score predictions, or run one experiment.
 
@@ -1469,6 +2106,12 @@ def main(argv=None) -> None:
         return
     if args.explain:
         explain_runs(args.explain, args.workers)
+        return
+    if args.predict_test:
+        run_predict_test(args)
+        return
+    if args.evaluate_test:
+        evaluate_test_sets(workers=args.workers)
         return
     if args.describe:
         describe_puzzle(args.describe, args.graph)

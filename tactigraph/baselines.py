@@ -255,19 +255,23 @@ def feature_cache_path(split: str, n: int, kind: str = "handcrafted", cache_dir=
     return Path(cache_dir) / name
 
 
-def build_feature_table(rows: pd.DataFrame, processes: int = 1, split: str | None = None) -> pd.DataFrame:
+def build_feature_table(
+    rows: pd.DataFrame, processes: int = 1, split: str | None = None, cache_dir=FEATURE_CACHE_DIR
+) -> pd.DataFrame:
     """Compute ``puzzle_features`` for many puzzles, cached if ``split`` is given.
 
     Args:
         rows: Puzzle table with columns ``PuzzleId``, ``FEN`` and ``Moves``.
         processes: Worker processes; 1 computes in this process.
         split: Split name of the sample; when given, the table is cached
-            under ``cache/features/`` and reused on later calls.
+            under ``cache_dir`` (default ``cache/features/``) and reused on
+            later calls.
+        cache_dir: Root folder of the feature caches.
 
     Returns:
         One row per puzzle, indexed by ``PuzzleId`` in the order of ``rows``.
     """
-    path = None if split is None else feature_cache_path(split, len(rows))
+    path = None if split is None else feature_cache_path(split, len(rows), cache_dir=cache_dir)
     if path is not None and path.exists():
         table = pd.read_parquet(path)
         if table.index.tolist() == rows["PuzzleId"].astype(str).tolist():
@@ -322,7 +326,13 @@ def node_feature_summary(graphs) -> pd.DataFrame:
     return pd.DataFrame(torch.cat(blocks).numpy(), index=index, columns=columns)
 
 
-def build_b2_features(rows: pd.DataFrame, split: str, processes: int = 1) -> pd.DataFrame:
+def build_b2_features(
+    rows: pd.DataFrame,
+    split: str,
+    processes: int = 1,
+    graph_kwargs: dict | None = None,
+    feature_cache_dir=FEATURE_CACHE_DIR,
+) -> pd.DataFrame:
     """All of B2's features for one puzzle sample: hand-crafted plus node-feature summaries.
 
     The result is cached under ``cache/features/``, so only the first call is
@@ -333,17 +343,24 @@ def build_b2_features(rows: pd.DataFrame, split: str, processes: int = 1) -> pd.
         rows: The puzzle sample, e.g. ``select_puzzles(table, "train", n=TRAIN_SAMPLE)``.
         split: Its split name (used in the cache file names).
         processes: Worker processes for anything that has to be built.
+        graph_kwargs: Extra arguments for ``load_or_build_graphs`` when the
+            G1 graphs have to be read: ``cache_dir`` and ``mmap``, so the
+            test-set step reuses its own memory-mapped cache instead of
+            building a second one. ``None`` keeps the defaults.
+        feature_cache_dir: Root folder of the feature caches (the test step's
+            validation check passes an empty folder, so everything is rebuilt).
 
     Returns:
         One row per puzzle, indexed by ``PuzzleId`` in the order of ``rows``.
     """
-    path = feature_cache_path(split, len(rows), kind="b2")
+    path = feature_cache_path(split, len(rows), kind="b2", cache_dir=feature_cache_dir)
     if path.exists():
         table = pd.read_parquet(path)
         if table.index.tolist() == rows["PuzzleId"].astype(str).tolist():
             return table
-    hand_crafted = build_feature_table(rows, processes, split=split)
-    graph_summary = node_feature_summary(load_or_build_graphs(rows, split, "g1", processes=processes))
+    hand_crafted = build_feature_table(rows, processes, split=split, cache_dir=feature_cache_dir)
+    graphs = load_or_build_graphs(rows, split, "g1", processes=processes, **(graph_kwargs or {}))
+    graph_summary = node_feature_summary(graphs)
     table = hand_crafted.join(graph_summary)
     path.parent.mkdir(parents=True, exist_ok=True)
     table.to_parquet(path)

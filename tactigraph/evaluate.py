@@ -40,6 +40,7 @@ report's figures are drawn at their printed size as PDFs:
 errors).
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -70,7 +71,8 @@ def write_predictions(puzzle_ids, y_pred, path) -> Path:
             folders are created.
 
     Returns:
-        The path written.
+        The path written. The file is written under a temporary name and then
+        renamed, so an interrupted write never leaves a short file behind.
 
     Raises:
         ValueError: If the IDs repeat, the lengths differ, or a prediction is
@@ -80,7 +82,9 @@ def write_predictions(puzzle_ids, y_pred, path) -> Path:
     _check_predictions(frame, path)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(path, index=False, float_format="%.2f")
+    unfinished = path.with_name(path.name + ".unfinished")
+    frame.to_csv(unfinished, index=False, float_format="%.2f")
+    os.replace(unfinished, path)
     return path
 
 

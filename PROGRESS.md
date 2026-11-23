@@ -44,6 +44,10 @@ After the milestone:
 - [x] Xinyu's share scored (2026-11-22): fine-tuned B3 at 30k and 300k, 3 seeds
   each; G0, G1 and B3 at 100k retrained; every checkpoint on the test-set list
   is now on one machine
+- [x] Yuchen's share scored (2026-11-23): GATv2 and jumping knowledge, 3 seeds
+  each
+- [ ] Held-out test sets: the step is built and tested (2026-11-23); it runs
+  once, in the final batch
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
   reproduction steps (there is no final Colab; see the 2026-10-28 entry)
 
@@ -51,6 +55,54 @@ Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-11-23: Yuchen's runs scored; the held-out test-set step is ready
+
+**Yuchen's runs.** GATv2 and jumping knowledge, seeds 0–2 (2026-11-18 entry),
+checked and scored on the 30k validation subsample: every prediction file
+covers exactly the 30,000 validation puzzles, each log's best epoch matches its
+predictions, and the settings equal ours.
+
+| model (G1, sum over relations, no weight averaging) | 3 seeds | before |
+|---|---|---|
+| plain G1 | 254.7 ± 1.5 | |
+| GATv2 per relation | 256.7 ± 1.0 | 253.4 (1 seed) |
+| jumping-knowledge readout | 256.1 ± 1.7 | 257.2 (1 seed) |
+
+Neither change helps (+2.0 and +1.5 against plain G1); GATv2's single seed had
+looked slightly better. Seed 0 lands 2.9 (GATv2) and 1.3 (jumping knowledge)
+from the same seed on the other machine; GNN training on a GPU is not exactly
+reproducible even with a seed. The other machine's two seed-0 runs are kept
+aside (every model's seeds come from one machine). The six checkpoints are still
+only in the Drive folder; the test sets don't need them.
+
+**The test-set step** (`tactigraph/heldout.py`, new options in `run.py`,
+`tests/test_heldout.py`; README step 11). Not run yet.
+
+- `run.py --predict-test --mmap-graphs --graph-cache-dir <dir>` predicts both
+  test sets (300,811 and 509,595 puzzles) with the 33 runs of `TEST_MODELS`
+  (the list decided on 2026-11-18), from their checkpoints and with the same
+  code that made their validation predictions. B2's models were never saved:
+  each seed is retrained and must reproduce its saved validation predictions
+  first. It computes no metric. Each test set's graph caches are built on
+  `<dir>` one variant at a time and deleted after use (G2 for the new puzzles
+  needs about 27 GB); predictions go to `results/preds_test/<split>/<run>.csv`
+  with a manifest (commit, and a SHA-256 of every checkpoint and B2 input).
+  Resumable.
+- `--predict-test --check-on-val` runs the whole step on the validation
+  subsample instead, rebuilding every input from scratch (graphs, Maia-2 move
+  probabilities, B2's features) in a temporary folder. Every run must reproduce
+  its saved predictions: B1 and B2 within 0.01, checkpoints within 0.5 rating
+  points (GPU arithmetic moves B3 by a few hundredths with the batch size; a
+  wrong input would move predictions by tens of points). The real run refuses
+  unless this check passed for the same runs on the same committed code.
+- `--evaluate-test` scores the test sets once (it refuses a second time):
+  per run, per model (mean ± s.d.) and per band, plus how far each model's
+  average prediction follows the new puzzles' lower ratings, and whether the
+  Maia-2-based models keep their advantage on new puzzles.
+- Checked: 9 new tests (including the whole pipeline on validation puzzles
+  with throwaway models of every kind), the full suite (143 passed), and an
+  independent review, whose robustness fixes are in.
 
 ### 2026-11-22: Xinyu's runs scored: B3 at 30k and 300k on three seeds; G0, G1 and B3 at 100k retrained
 
