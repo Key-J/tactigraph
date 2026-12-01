@@ -71,6 +71,46 @@ To add a package, run `uv add <pkg>` and commit both `pyproject.toml` and
 - PyG's GPU support on Apple's MPS is incomplete: develop on CPU with the
   5k-puzzle pilot and do real runs on a VM.
 
+**On a Slurm cluster** (tried on the Alliance's Narval for G1 runs,
+2026-11-22; PROGRESS.md, 2026-12-01)
+
+- Compute nodes there have no internet access. On a login node, run
+  `uv sync` and download the data:
+
+  ```bash
+  uv run python -c "from tactigraph.data import download_snapshot, LABEL_REVISION, OLD_REVISION; [download_snapshot(r) for r in (LABEL_REVISION, OLD_REVISION)]"
+  ```
+
+  Then set `HF_HUB_OFFLINE=1` in every job, so that the data step reads those
+  files instead of contacting Hugging Face.
+- Keep the repo, `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` on the scratch
+  file system rather than in a small home quota.
+- Build the split table and the graph caches once, in a CPU job
+  (`run.py --data`, then `run.py --graphs --graph g1`), and start the GPU jobs
+  after it (`sbatch --dependency=afterok:<job id>`), so that no two jobs build
+  the same cache at once.
+- Run a model's seeds one after another in one GPU job, so that they share a
+  machine (PROGRESS.md, 2026-11-18). `timeout -s KILL` ends a run that hangs
+  (PROGRESS.md, 2026-11-19).
+- B3 and `--move-maia` download Maia-2's weights on their first run (step 5),
+  which needs internet access too; not tried on a cluster yet.
+
+A GPU job for one model then looks like this (`<account>` is your
+allocation; `a100` is Narval's GPU type):
+
+```bash
+#!/bin/bash
+#SBATCH --account=<account>
+#SBATCH --gpus-per-node=a100:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=48G
+#SBATCH --time=4:00:00
+export HF_HUB_OFFLINE=1
+for SEED in 0 1 2; do
+  timeout -s KILL 2h uv run --frozen python run.py --model gnn --graph g1 --arch gatv2 --seed "$SEED" --workers 8 || exit 1
+done
+```
+
 ## Reproducing the results
 
 Every result in the blog post comes from a `run.py` command. The steps, in
@@ -86,7 +126,7 @@ order (rows fill in as the project progresses):
 | 6. Metrics, tables, figures | `uv run python run.py --evaluate`, then `uv run python run.py --analyze` | `results/metrics_val.csv`, `results/metrics_val_summary.csv`, `results/metrics_val_ensembles.csv`, `results/metrics_val_bands.csv`; `results/analysis/` (errors by band, solution length, solver color and theme; figures, including the report's `report_results.pdf` and `report_g2_vs_b3.pdf`) | works on the validation subsample (about a minute); test-set scoring comes at the end |
 | 7. Graph-construction figures | `uv run python run.py --figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | works: seconds; drawn from the graph builder's output for the example puzzle (Fig. 1) |
 | 8. Learning curve | `uv run python run.py --model gnn --graph g1 --arch aggrmax --ema --train-size 30000 --seed 0` (likewise `300000`); `--model b2 --train-size 30000 --seed 0` (seeds 0–2, likewise `300000`) | `results/preds/g1-aggrmax-ema-n30k_seed0.csv`, `b2-n300k_seed0.csv`, …; then step 6 | done (2026-11-03): validation RMSE at 30k / 100k / 300k training puzzles: G1 268.2 / 246.0 / 228.8 (one seed at 30k and 300k), B2 287.3 / 281.2 / 276.3 (3 seeds); G1 at 300k takes about 2.5 h. At 300k, one seed each: G2 Forcing 213.0 (`--graph g2 --arch aggrmax --ema --train-size 300000 --mmap-graphs`, about 6 h; caches larger than memory: see Graphs) and fine-tuned B3 214.7 (`--model b3 --ema --train-size 300000`, about 1 h). Stage 2 (2026-11-06), one seed each: at 30k, G2 Forcing 257.4, fine-tuned B3 254.8 and G2 + move probabilities 230.3 (`--graph g2 --arch aggrmax --ema --move-maia --train-size 30000`); G2 + move probabilities at 300k 196.4 (likewise with `--train-size 300000 --mmap-graphs`, about 7 h). Stage 3 (2026-11-19), seeds 1–2 (`--seed 1`, `--seed 2`): three-seed means at 30k G1 267.4 ± 0.7, G2 Forcing 257.2 ± 1.1, G2 + move probabilities 230.1 ± 0.2; G2 + move probabilities at 300k 195.4 ± 0.9 |
-| 9. Exploration for the final report | input ablations `--model gnn --graph g1 --arch aggrmax --ema --ablation nodeg --seed 0` (likewise `nomob`, `notime`; seeds 0–2); `--arch homogeneous --ema` (G1, seeds 0–2); `--graph g2 --branches allreplies --arch aggrmax --ema` (seed 0); Maia-2 inputs `--graph g2 --arch aggrmax --ema --move-maia --seed 0` (likewise `g1`; seeds 0–2) and `--position-input hybrid` (G1 and G2) or `maia` (G2), seed 0 | `results/preds/g2-maiamoves-aggrmax-ema_seed0.csv`, …; then step 6 | done (2026-11-05): G1 runs 20–40 min, G2 runs 1.5–3 h (about 5 min per epoch; `allreplies` builds its own graph cache first). Maia-2's move probabilities are computed once per sample: about 2 min (G1) and 8 min (G2) for the training sample. Its position embeddings: about 1 min (G1) and 3.5 min (G2), 4 GB on disk for G2's training sample; a G2 hybrid run holds about 15 GB in memory |
+| 9. Exploration for the final report | input ablations `--model gnn --graph g1 --arch aggrmax --ema --ablation nodeg --seed 0` (likewise `nomob`, `notime`; seeds 0–2); `--arch homogeneous --ema` (G1, seeds 0–2); `--graph g2 --branches allreplies --arch aggrmax --ema` (seed 0); Maia-2 inputs `--graph g2 --arch aggrmax --ema --move-maia --seed 0` (likewise `g1`; seeds 0–2) and `--position-input hybrid` (G1 and G2) or `maia` (G2), seed 0; architecture variants `--model gnn --graph g1 --arch gatv2 --seed 0` (likewise `jk`; seeds 0–2) | `results/preds/g2-maiamoves-aggrmax-ema_seed0.csv`, `results/preds/g1-gatv2_seed0.csv`, …; then step 6 | done (2026-11-05): G1 runs 20–40 min, G2 runs 1.5–3 h (about 5 min per epoch; `allreplies` builds its own graph cache first). Maia-2's move probabilities are computed once per sample: about 2 min (G1) and 8 min (G2) for the training sample. Its position embeddings: about 1 min (G1) and 3.5 min (G2), 4 GB on disk for G2's training sample; a G2 hybrid run holds about 15 GB in memory. Architecture variants (seed 0 on 2026-11-02; seeds 0–2 on 2026-11-23, on an A100): GATv2 256.7 ± 1.0 and jumping knowledge 256.1 ± 1.7, against 254.7 ± 1.5 for G1 with the same settings; 11–25 min per run (about 1 min per epoch) |
 | 10. Explainability | `uv run python run.py --explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2`, then `--explain g2-maiamoves-aggrmax-ema` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | done (2026-11-05 and 11-06): about 30 min for the first four, 15 min for G2 + move probabilities |
 | 11. Held-out test sets (once, at the end) | first `uv run python run.py --predict-test --check-on-val --mmap-graphs --graph-cache-dir <dir>` (the whole step on the validation subsample: every run must reproduce its saved predictions; no test puzzle is read), then `--predict-test --mmap-graphs --graph-cache-dir <dir>` and `--evaluate-test` | `results/analysis/test_step_check.csv`; `results/preds_test/<split>/<run>.csv` and `manifest.json` (commit and checkpoint SHA-256s); `results/metrics_test.csv`, `metrics_test_summary.csv`, `metrics_test_bands.csv`, `results/analysis/test_shift.csv`, `test_pairs.csv` | built and tested (2026-11-22); not run yet. Predicts the 33 runs of `TEST_MODELS` in `run.py` on both test sets (300,811 and 509,595 puzzles) from their checkpoints, retraining B2 (checked against its saved predictions); each test set's graph caches are built on `<dir>` and deleted after use (G2 for the new puzzles needs about 27 GB). The check rebuilds every input from scratch; `--predict-test` refuses unless it passed for the same runs on the same committed code, and checks free disk first; `--evaluate-test` refuses to score a second time |
 

@@ -56,6 +56,48 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-12-01: how Yuchen's runs were made (Narval A100), and running on a Slurm cluster
+
+For the record only: the six runs were scored on 2026-11-23 (the entry below),
+and no number changes.
+
+- **Code:** `main` at `2f065b5`. The code came from GitHub's zip download,
+  so each run's `manifest.json` in the Drive folder says the commit is
+  unknown; the zip records it.
+- **Machine:** the Digital Research Alliance of Canada's Narval cluster, one
+  NVIDIA A100-SXM4-40GB per model (driver 580.178.04, torch 2.11.0+cu128),
+  8 CPU cores and 48 GB of RAM. Each model's three seeds ran one after
+  another in one Slurm job, on the same GPU (GATv2 on node `ng31402`,
+  jumping knowledge on `ng31301`).
+- **Commands:** those of the 2026-11-18 entry,
+  `uv run python run.py --model gnn --graph g1 --arch gatv2 --seed 0/1/2`
+  (likewise `--arch jk`), plus `--workers 8`, with the settings in
+  `results/tuning/gnn_best.json`.
+- **Before the runs,** in a CPU job (16 cores, 13 min in all): `run.py --data`,
+  `run.py --graphs --graph g1`, and `uv run pytest`: 129 passed, 5 skipped.
+  Maia-2's weights were not downloaded, and the tests that need them skip.
+- **Checks** (2026-11-18 entry), seed 0 against the reference runs, and the
+  length of each run:
+
+  | | epoch 1 | best, seed 0 | epochs, seeds 0/1/2 | minutes per run |
+  |---|---|---|---|---|
+  | GATv2 | 315.0 (reference 292.3) | 256.3 (253.4) | 15 / 13 / 11 | 17 / 13 / 11 |
+  | jumping knowledge | 289.1 (281.1) | 255.9 (257.2) | 23 / 19 / 23 | 25 / 19 / 23 |
+
+  GATv2's first epoch is 22.7 points above the reference, inside the 30-point
+  limit, and its best is 2.9 points away, so both models passed and seeds 1–2
+  ran.
+- Every prediction file covers the 30,000 validation puzzles, its RMSE
+  recomputed from the file equals its log's best epoch, and every checkpoint
+  loads.
+- **Time:** about 56 s per epoch (GATv2) and 59 s (jumping knowledge);
+  1.8 A100-hours for all six runs.
+- **Where the files are:** `Tactigraph_Runs/Yuchen/<run>/` in the team Drive
+  folder, in the repo's layout, with each run's `manifest.json` and both
+  jobs' output.
+- **Running on a Slurm cluster:** the compute nodes have no internet access,
+  among other things; see "On a Slurm cluster" in the README.
+
 ### 2026-11-23: Yuchen's runs scored; the held-out test-set step is ready
 
 **Yuchen's runs.** GATv2 and jumping knowledge, seeds 0–2 (2026-11-18 entry),
