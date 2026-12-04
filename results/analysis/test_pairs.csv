@@ -1,0 +1,5 @@
+model_a,model_b,gap_test_indist,gap_test_new
+b3-ema,g2-aggrmax-ema,-4.7,-5.4
+g2-maiamoves-aggrmax-ema,g2-aggrmax-ema,-21.2,-20.5
+g2-maiamoves-aggrmax-ema,b3-ema,-16.6,-15.1
+g2-maiamoves-aggrmax-ema-n300k,b3-ema-n300k,-17.8,-18.0
