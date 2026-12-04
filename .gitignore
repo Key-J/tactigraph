@@ -219,19 +219,27 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# TactiGraph: downloaded data, graph caches and checkpoints live in a shared
-# bucket or Drive folder, never in git
+# TactiGraph: downloaded data, graph and feature caches, Maia-2 weights and
+# checkpoints are large and rebuilt or downloaded by run.py; never in git
 data/
 cache/
 checkpoints/
 
-# Personal scratch space (notebooks, scripts, drafts) stays local; only the
-# folder itself is tracked
+# Per-run predictions and training logs are released as GitHub Release assets
+# (see the README), not committed; the metric tables in results/ are committed,
+# and so is the test step's manifest (commit and checkpoint fingerprints)
+results/preds/
+results/preds_test/*
+!results/preds_test/manifest.json
+results/logs/
+# Output folder of the README's re-score (run.py --evaluate-test --out-dir rescore)
+rescore/
+
+# Personal scratch space stays local; only the folder itself is tracked
 scratch/*
 !scratch/.gitkeep
 # notebooks/ is the old name of scratch/; keep leftover local files out of git
 notebooks/
 
-# The milestone report lives in its own Overleaf project, cloned here through
-# Overleaf's Git bridge; it never enters this repo, which goes public
+# Report drafts are kept outside this repository
 writeup/

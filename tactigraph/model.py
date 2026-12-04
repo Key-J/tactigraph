@@ -227,8 +227,10 @@ def feature_statistics(graphs) -> dict:
 class RelationalTransformerLayer(nn.Module):
     """One message-passing layer: per-relation attention, a shared root weight, residual and LayerNorm.
 
-    Implements ``h <- LayerNorm(h + ReLU(W0 h + sum over relations of
-    TransformerConv_r(h)))``. Each relation's ``TransformerConv`` has
+    Implements ``h <- LayerNorm(h + ReLU(W0 h + AGG over relations of
+    TransformerConv_r(h)))``, where AGG is ``relation_aggr``: a sum in the
+    proposal's eq. (1) and the class default, a max in the reported models
+    (the ``-aggrmax`` runs). Each relation's ``TransformerConv`` has
     ``heads`` attention heads of width ``hidden // heads`` (concatenated back
     to ``hidden``) and ``root_weight=False``: the self-connection is the one
     W0 shared by all relations, instead of one per relation. Dropout is
@@ -242,7 +244,8 @@ class RelationalTransformerLayer(nn.Module):
         dropout: Dropout rate on the update (and inside the feed-forward block).
         feed_forward: Add the feed-forward block.
         relation_aggr: How the relations' messages are combined: ``"sum"``
-            (the proposal's eq. (1)), ``"mean"`` or ``"max"``.
+            (the proposal's eq. (1)), ``"mean"`` or ``"max"`` (the reported
+            models, chosen on validation).
         conv: ``"transformer"`` (``TransformerConv``, the proposal's eq. (1)),
             ``"gatv2"`` (``GATv2Conv``, an architecture variant) or
             ``"homogeneous"`` (one ``TransformerConv`` over the merged

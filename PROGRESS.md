@@ -1,9 +1,8 @@
 # Progress log
 
-Where the project stands, for the whole team. Add an entry when something lands
-that the others should know about: a new capability, a result, a decision, or a
-change to a shared interface. Newest entries go first; mention the commit or PR
-when there is one.
+A dated lab notebook kept during the project (newest first). Numbers in older
+entries were superseded by later ones; README.md and results/ hold the final
+tables.
 
 ## Status
 
@@ -29,8 +28,7 @@ After the milestone:
 - [x] Learning curve, stage 1: G1 and B2 at 30k and 300k training puzzles
   (2026-11-03); G2 Forcing and fine-tuned B3 at 300k, one seed each
   (2026-11-04)
-- [x] Milestone report final (Overleaf `766dc3c`, 2026-11-04); frozen from
-  here on, new results go to the final report (`writeup/final_submission.tex`)
+- [x] Milestone report (2026-11-04)
 - [x] Exploration at 100k for the final report (2026-11-05): Maia-2 move
   probabilities (3 seeds), input ablations, one relation type (3 seeds),
   all replies, position embeddings, explainability
@@ -49,12 +47,39 @@ After the milestone:
 - [ ] Held-out test sets: the step is built and tested (2026-11-23); it runs
   once, in the final batch
 - [ ] Test-set evaluation (once, at the end), blog post, and the README's
-  reproduction steps (there is no final Colab; see the 2026-10-28 entry)
+  reproduction steps (there is no final notebook; see the 2026-10-28 entry)
 
 Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-12-04: after the pre-registration (before any test score exists)
+
+- **Tolerance.** The test step's checkpoint tolerance was raised from 0.5 to
+  1.0 rating point (`fd66831`) after the first full `--check-on-val`, before
+  any test-set prediction existed. Four fine-tuned B3 runs trained elsewhere
+  differed by up to 0.58; every GNN reproduced within 0.006 and B1/B2 within
+  0.005. The second check passed for all 33 runs.
+- **Clarifications of the pre-registered analyses**, made while the test
+  predictions were being computed and before any test metric existed. They
+  come from an independent review of the scoring code. No model, seed, pair
+  or metric changed.
+  - *Offset-adjusted gap:* the written formula governs, `sqrt(RMSE² − bias² +
+    (bias − bias_val)²)`, i.e. each run's validation bias is subtracted from
+    its predictions (the prose "replaced by" was imprecise).
+  - *Strata:* reported overall ("all"), as marginals (solution length; mate
+    or not) and as crossed cells (length × mate), each with at least 1,000
+    puzzles. Within each, the claim rule is checked seed by seed
+    (`a_better_every_seed`, `b_better_every_seed`).
+  - *Validation averages:* written by `--evaluate-test` with the test tables
+    (`analysis/val_averages.csv`). The code reproduces 194.9 and 0.66 for
+    G2 + B3 at 300k (checked on the validation predictions before scoring).
+  - *Safeguards:* `--evaluate-test` refuses before reading any test file if the
+    prediction step has not finished, a prediction file or a validation bias
+    is missing, or a pre-registered run is absent; it writes
+    `metrics_test.csv` last and atomically; `--out-dir` (re-scoring into
+    another folder) works only after the official scoring.
 
 ### 2026-12-04: pre-registration of the held-out test analyses (before any test score exists)
 
@@ -109,24 +134,21 @@ puzzle mix.
 **No adjustment.** No bias correction or recalibration on test; no model,
 seed, pair or metric is added or dropped after scoring.
 
-### 2026-12-01: how Yuchen's runs were made (Narval A100), and running on a Slurm cluster
+### 2026-12-01: how Yuchen's runs were made, and running on a Slurm cluster
 
 For the record only: the six runs were scored on 2026-11-23 (the entry below),
 and no number changes.
 
 - **Code:** `main` at `2f065b5`. The code came from GitHub's zip download,
-  so each run's `manifest.json` in the Drive folder says the commit is
-  unknown; the zip records it.
-- **Machine:** the Digital Research Alliance of Canada's Narval cluster, one
-  NVIDIA A100-SXM4-40GB per model (driver 580.178.04, torch 2.11.0+cu128),
-  8 CPU cores and 48 GB of RAM. Each model's three seeds ran one after
-  another in one Slurm job, on the same GPU (GATv2 on node `ng31402`,
-  jumping knowledge on `ng31301`).
+  so each run's `manifest.json` says the commit is unknown; the zip records
+  it.
+- **Setup:** one GPU per model (torch 2.11.0+cu128). Each model's three
+  seeds ran one after another in one Slurm job, on the same GPU.
 - **Commands:** those of the 2026-11-18 entry,
   `uv run python run.py --model gnn --graph g1 --arch gatv2 --seed 0/1/2`
   (likewise `--arch jk`), plus `--workers 8`, with the settings in
   `results/tuning/gnn_best.json`.
-- **Before the runs,** in a CPU job (16 cores, 13 min in all): `run.py --data`,
+- **Before the runs,** in a CPU job (13 min in all): `run.py --data`,
   `run.py --graphs --graph g1`, and `uv run pytest`: 129 passed, 5 skipped.
   Maia-2's weights were not downloaded, and the tests that need them skip.
 - **Checks** (2026-11-18 entry), seed 0 against the reference runs, and the
@@ -144,12 +166,11 @@ and no number changes.
   recomputed from the file equals its log's best epoch, and every checkpoint
   loads.
 - **Time:** about 56 s per epoch (GATv2) and 59 s (jumping knowledge);
-  1.8 A100-hours for all six runs.
-- **Where the files are:** `Tactigraph_Runs/Yuchen/<run>/` in the team Drive
-  folder, in the repo's layout, with each run's `manifest.json` and both
-  jobs' output.
+  1.8 GPU-hours for all six runs.
+- **Hand-off:** the runs were handed over in the repo's layout, with each
+  run's `manifest.json` and both jobs' output.
 - **Running on a Slurm cluster:** the compute nodes have no internet access,
-  among other things; see "On a Slurm cluster" in the README.
+  among other things; see "Running on a cluster" in the README.
 
 ### 2026-11-23: Yuchen's runs scored; the held-out test-set step is ready
 
@@ -168,11 +189,11 @@ Neither change helps (+2.0 and +1.5 against plain G1); GATv2's single seed had
 looked slightly better. Seed 0 lands 2.9 (GATv2) and 1.3 (jumping knowledge)
 from the same seed on the other machine; GNN training on a GPU is not exactly
 reproducible even with a seed. The other machine's two seed-0 runs are kept
-aside (every model's seeds come from one machine). The six checkpoints are still
-only in the Drive folder; the test sets don't need them.
+aside (every model's seeds come from one machine). The six checkpoints are kept
+outside the repo; the test sets don't need them.
 
 **The test-set step** (`tactigraph/heldout.py`, new options in `run.py`,
-`tests/test_heldout.py`; README step 11). Not run yet.
+`tests/test_heldout.py`; README step 13). Not run yet.
 
 - `run.py --predict-test --mmap-graphs --graph-cache-dir <dir>` predicts both
   test sets (300,811 and 509,595 puzzles) with the 33 runs of `TEST_MODELS`
@@ -233,21 +254,20 @@ model.
   decided); B3's per-theme and per-band numbers move by at most 2 points.
 - `--evaluate` and `--analyze` refreshed `results/`.
 
-### 2026-11-22: Xinyu's final runs are in the Drive folder (100k checkpoints, B3 at 30k and 300k)
+### 2026-11-22: Xinyu's final runs are uploaded (100k checkpoints, B3 at 30k and 300k)
 
 Status only; no results are committed (2026-11-18 entry). Jackie scores the
 uploaded runs.
 
 - **Retrained, not re-uploaded.** The 11-03 runs of G0, G1 and B3 at 100k
-  kept their checkpoints on the Colab runtime only, and that runtime is gone
-  (only the preds and logs were downloaded). So all nine were trained again
+  kept their checkpoints only on the machine that trained them, which is no
+  longer available (only the preds and logs were downloaded). So all nine were trained again
   with the same commands (`--model gnn --graph g0/g1 --arch aggrmax --ema`,
   `--model b3 --ema`, seeds 0–2), from `main` at `f8d0fb1`. Their validation
   preds replace the 11-03 ones when the shared tables are rescored.
-- **Machine:** Colab L4 (24 GB). No A100 was available on 11-22. Every seed
-  of a model ran on the same L4 runtime, and B3 at 30k and 300k runs there
-  too, from seed 0.
-- **Uploaded** to `Tactigraph_Runs/Xinyu/<run>/` in the repo's layout
+- **Setup:** every seed of a model ran on the same machine, and B3 at 30k
+  and 300k runs there too, from seed 0.
+- **Uploaded** in the repo's layout
   (`results/preds/<run>.csv`, `results/logs/<run>.csv`, `checkpoints/<run>/`),
   plus the run's stdout and a `manifest.json` with file sizes:
   `b3-ema_seed0-2`, `g1-aggrmax-ema_seed0-2`, `g0-aggrmax-ema_seed0-2`.
@@ -255,15 +275,15 @@ uploaded runs.
   seed 0 against the 11-03 runs. B3 and G1 land within a point of their
   11-03 seeds; G0 lands a few points lower, more than the 11-03 seed spread,
   so it's worth a look when scoring.
-- `pytest` passed on the runtime (134 tests).
-- **B3 at 30k** (`--model b3 --ema --train-size 30000`, seeds 0–2, same L4
-  runtime) is uploaded too: `b3-ema-n30k_seed0-2`. Seed 0 lands within a
+- `pytest` passed on that machine (134 tests).
+- **B3 at 30k** (`--model b3 --ema --train-size 30000`, seeds 0–2, same
+  machine) is uploaded too: `b3-ema-n30k_seed0-2`. Seed 0 lands within a
   point of Jackie's reference run; the checks passed.
 - **B3 at 300k** (`--model b3 --ema --train-size 300000`, seeds 0–2, same
-  runtime) is uploaded too: `b3-ema-n300k_seed0-2`. Seed 0 lands within a
+  machine) is uploaded too: `b3-ema-n300k_seed0-2`. Seed 0 lands within a
   point of Jackie's reference run; the checks passed.
-- All 15 runs are done, none flagged; about 20 compute units on the L4.
-  `<run>/manifest.json` records the commit, the GPU and the file sizes.
+- All 15 runs are done, none flagged.
+  `<run>/manifest.json` records the commit and the file sizes.
 
 ### 2026-11-19: G2 + move probabilities at 300k on three seeds (195.4); the 30k points on three seeds
 
@@ -290,14 +310,14 @@ subsample (test sets untouched).
 - `--evaluate` and `--analyze` refreshed `results/` (summary, per-seed and
   per-band tables, seed ensembles, the breakdowns and `report_results.pdf`).
 
-**If a run stops making progress.** A GPU driver error at 00:28 left one run
+**If a run stops making progress.** A GPU error at 00:28 left one run
 (G2 at 30k, seed 1) stuck for 7.5 h after epoch 13: the process kept one CPU
 core at 100% while the GPU sat idle with its memory still allocated, and
 nothing more was printed. A normal stop signal does not end such a process;
 `kill -9` does, and the GPU works again afterwards. That seed was rerun from
 scratch (256.0, against 257.4 for seed 0). If your run prints nothing for
-much longer than an epoch takes, check `nvidia-smi`: 0% GPU utilization with
-the memory still held means this; kill the run with `kill -9` and rerun that
+much longer than an epoch takes, check the GPU's utilization: 0% with the
+memory still held means this; kill the run with `kill -9` and rerun that
 seed.
 
 ### 2026-11-18: the final runs, who runs what
@@ -314,7 +334,7 @@ seed.
   ran on another machine is rerun from seed 0, and the comparison of the two
   seed-0 runs shows how much the machine itself changes the results.
 
-| runs | command: `uv run python run.py` + … | run names | who | time per run on our machine |
+| runs | command: `uv run python run.py` + … | run names | who | time per run (reference runs) |
 |---|---|---|---|---|
 | B3 at 30k | `--model b3 --ema --train-size 30000 --seed 0/1/2` | `b3-ema-n30k_seed*` | Xinyu | ~10 min |
 | B3 at 300k | `--model b3 --ema --train-size 300000 --seed 0/1/2` | `b3-ema-n300k_seed*` | Xinyu | ~53 min |
@@ -329,8 +349,8 @@ with weight averaging, seeds 0–2.
 **How to run**
 - Run from the latest `main` (the code is unchanged since `085d1f4`). Run
   `uv sync` and `uv run pytest` first.
-- One run at a time, with nothing else heavy on the machine. Keep it plugged
-  in and awake.
+- One run at a time, with nothing else heavy on the machine. Don't let the
+  machine sleep during a run.
 - A machine new to the project needs:
   - Linux or WSL2, because the graph caches are built with `fork`;
   - an NVIDIA GPU;
@@ -339,15 +359,15 @@ with weight averaging, seeds 0–2.
 - **Checks.**
   - At epoch 1 of each seed-0 run, the validation RMSE should be near ours:
     B3 279.6 at 30k and 223.0 at 300k, GATv2 292.3, jumping knowledge 281.1.
-    If it's more than 30 points higher, stop and tell Jackie.
+    If it's more than 30 points higher, stop and report it.
   - Seed 0's best RMSE should be within about 5 points of ours (254.8, 214.7,
     253.4, 257.2) before you run seeds 1–2.
 - **Hand-off.**
-  - For each run, upload `results/preds/<run>.csv`, `results/logs/<run>.csv`
-    and the folder `checkpoints/<run>/` into `<your name>/<run name>/` in the
-    team Drive folder (the link is in our chat).
-  - Send Jackie the output of `git rev-parse --short HEAD`.
-  - Don't commit or push results this time: Jackie scores every run on one
+  - For each run, hand over `results/preds/<run>.csv`,
+    `results/logs/<run>.csv` and the folder `checkpoints/<run>/`, one folder
+    per run.
+  - Report the commit the runs used (`git rev-parse --short HEAD`).
+  - Don't commit or push results this time: every run is scored on one
     machine.
 
 ### 2026-11-06: G2 + move probabilities at 300k; three models at 30k
@@ -387,7 +407,7 @@ per worker process in flight, instead of letting finished chunks pile up.
   solution look unnatural and the model rates puzzles about 400 points
   harder.
 - `results/analysis/report_results.pdf` now includes G2 and B3 at 30k. The
-  README's steps 8 and 10 list these runs.
+  README's steps 8 and 12 list these runs.
 
 ### 2026-11-05: exploration results at 100k
 
@@ -442,19 +462,12 @@ into `main` with this entry.
   rating points on average), whether it ends in mate (59.0), and the summed
   legal-move counts of the main line's pieces (49.7).
 - The README lists the new options and the commands of these runs (steps 9
-  and 10).
+  and 12).
 
-### 2026-11-05: milestone frozen; exploration for the final report begins
+### 2026-11-05: exploration for the final report begins
 
-- **The milestone report is final** as pushed to Overleaf (`766dc3c`).
-  `milestone.tex` gets no new results or restructuring from here on. If the
-  team finds an error before submitting on 11-10, it is fixed in place, and
-  nothing else is added.
-- **Everything from now on goes into the final report.** The draft is
-  `writeup/final_submission.tex` in the Overleaf project, currently the blank
-  NeurIPS template. It will be seeded from the milestone (same preamble,
-  references and question-driven structure), with no page limit. The Medium
-  blog post is cut from it at the end.
+- **The milestone report is final.** New results from here on go into the
+  final write-up.
 - **Plan for 11-05/06: exploratory runs at 100k**, not more seeds. The 300k
   × 3-seed completion runs can be split among us later. All new code is on
   the local branch `explore` and is reviewed before it is merged:
@@ -487,7 +500,7 @@ into `main` with this entry.
   cause is not found yet. Separately, every model over-predicts the puzzles
   rated below 1,200 and under-predicts those above 1,600
   (`results/analysis/val_by_band.csv`).
-- **README:** steps 4 and 5 now give the commands of the report's runs
+- **README:** steps 5 and 6 now give the commands of the report's runs
   (`--arch aggrmax --ema` for the GNNs, `--ema` for B3). The commands without
   these flags give the runs with summed relations and no weight averaging.
 - **Label noise with the frozen splits,** as the report uses it: 7,864 pairs
@@ -510,9 +523,8 @@ into `main` with this entry.
   writes `results/data_rating_histograms.pdf` (the report's Fig. 1).
 - Every figure keeps one color per model: G2 blue, B3 orange, G1 green, B2
   yellow (`REPORT_FIGURE_MODELS`; `BAND_FIGURE_MODELS` reordered to match).
-- Milestone report (Overleaf): results shown as figures, exact values in the
-  appendix, and corrections from a full fact-check against `results/` and the
-  code.
+- Milestone report: corrections from a full fact-check against `results/`
+  and the code.
 - Tests: label spreading, theme names, both report figures; the whole suite
   passes (89 tests).
 
@@ -616,10 +628,9 @@ max + EMA, B2 with its tuned settings:
 
 ### 2026-11-03: milestone report updated with all 21 runs; the band figure follows it
 
-- **Report (Overleaf):** the tables, the band figure, the abstract and the
-  results text now come from the 21 milestone runs (max + EMA). Every claim
-  was also checked against `results/` and the code. The report still needs a
-  decision on code access for the course staff (the repo is private).
+- **Report:** the tables, the band figure, the abstract and the results text
+  now come from the 21 milestone runs (max + EMA), and every claim was
+  checked against `results/` and the code.
 - **`run.py --analyze`:** the band figure (`results/analysis/val_band_rmse.png`)
   now draws the report's four models, B2, G1, G2 Forcing and fine-tuned B3,
   from their milestone runs (`BAND_FIGURE_MODELS` in `run.py`). Before, it
@@ -657,7 +668,7 @@ max + EMA, B2 with its tuned settings:
   from −1.5 to −8.3 and B3 from scratch from −1.7 (one seed) to −48.1, but G0
   stays near zero, and B3 fine-tuned was already at −44.8 without EMA (one
   seed). B3's two models predict about 48 low, the largest bias in the table.
-- Scored into the shared tables on Xinyu's machine; `val_band_rmse.png` is
+- Scored into the shared tables with `--evaluate`; `val_band_rmse.png` is
   unchanged, since it only draws B1, B2, G0 and G1 from their first runs.
 
 ### 2026-11-03: `--evaluate` and `--analyze` update the shared tables instead of rewriting them
@@ -751,8 +762,8 @@ and 3 seeds:
 - The theme groups are small (zugzwang has 292 puzzles), so these need a
   bootstrap before anyone builds square nodes on them. For the team to
   discuss after the milestone.
-- Both explorations are scratch scripts, not in the repo yet; they move into
-  the package if the results go into the blog.
+- Both explorations were one-off scripts outside the package; they move into
+  it if the results are reported.
 
 ### 2026-11-02: milestone rerun with max aggregation + EMA — who runs what
 
@@ -956,8 +967,8 @@ report's tables are updated from them (due Tue Nov 10).
 ### 2026-11-02: G2 caches build in bounded memory
 
 - **Problem.** The first full G2 build (100k training and 30k validation
-  puzzles, Forcing) nearly ran out of memory: 0.7 GB of 24 GB free, with swap
-  in use. It was stopped before anything crashed.
+  puzzles, Forcing) nearly ran out of memory: under 1 GB was left
+  free. It was stopped before anything crashed.
   - The parts were built and saved in the main process, whose heap kept the
     freed tensors of earlier parts.
   - The training cache was loaded (5.3 GB) before the validation parts were
@@ -999,7 +1010,7 @@ report's tables are updated from them (due Tue Nov 10).
 
 - **Reading.**
   - **Fine-tuned B3 is the strongest model** so far, 21 RMSE below G1. That
-    fits its role as the state-of-the-art reference: Maia-2 has learned from
+    fits its role as a strong pretrained reference: Maia-2 has learned from
     millions of human games, which G1 never sees.
   - **From scratch, B3 is 61 RMSE worse than G1**, although it has the same
     puzzles and 8× the parameters (33.3M against 4.2M). Without pretraining,
@@ -1177,7 +1188,7 @@ report's tables are updated from them (due Tue Nov 10).
   weight decay, dropout, auxiliary weight, GRU size and schedule. **Compute
   warning:** one B3 trial takes about an hour, so a full
   search is about 20 GPU-hours per variant. The team should decide where to
-  run it (e.g. GCP).
+  run it.
 - **Not done yet:** real runs and B3's tuning, after the GNN's core runs. The provisional choices
   (10 positions, constant Elo 1500, auxiliary weight 0.1, learning rates) are
   listed for the team to confirm.
@@ -1246,8 +1257,8 @@ report's tables are updated from them (due Tue Nov 10).
 
 - **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has
   returned. With DataLoader workers, each worker gradually fills its own
-  copy of the whole 3 GB training set. That is what exhausted 16 GB earlier
-  tonight; the earlier explanation in this log (workers copying the parent
+  copy of the whole 3 GB training set. That is what exhausted the machine's
+  memory earlier tonight; the earlier explanation in this log (workers copying the parent
   process's memory) was wrong.
 - **Fix.** `PuzzleGraphs.get` now cuts each graph out of the collated
   tensors without caching it. Measured with 4 workers: memory stays flat
@@ -1406,8 +1417,8 @@ report's tables are updated from them (due Tue Nov 10).
   the team agrees on the GNN tuning budget (20 configurations, like B2).
 - **Good to know.**
   - Training assembles batches in the main process. Forked DataLoader
-    workers copied the parent's memory and exhausted 16 GB within two
-    epochs.
+    workers copied the parent's memory and exhausted the machine's memory
+    within two epochs.
   - Running the CPU tests next to a GPU training run overloaded the CPU.
     The model tests now use 4 CPU threads; avoid running CPU-heavy jobs side
     by side.
@@ -1442,7 +1453,7 @@ report's tables are updated from them (due Tue Nov 10).
   - Training loads a cache in seconds.
   - **Memory warning:** building the 100k G1 graphs peaked at about 15 GB of
     RAM, because all graphs are held in memory before they are collated.
-    That is fine on a 16 GB machine for this sample, but a larger training
+    That fits in 16 GB of RAM for this sample, but a larger training
     sample, or the test sets (300k and 510k puzzles), needs building in
     chunks first.
 
@@ -1582,12 +1593,12 @@ report's tables are updated from them (due Tue Nov 10).
   | `test_new` (primary test) | 791,075 | 509,595 | 1450 (437) |
   | `excluded` | 15,606 | 8,265 | |
 
-### 2026-10-28: no final Colab; the repo is the code deliverable
+### 2026-10-28: no final notebook; the repo is the code deliverable
 
-- **Decision.** Ed confirms that the final submission can be a
+- **Decision.** The course staff confirmed that the final submission can be a
   well-documented GitHub repo with clear instructions on how to run it,
-  instead of a Colab. We're dropping the Colab; the blog post will link to
-  this repo.
+  instead of the course's default notebook format. We're dropping the
+  notebook; the blog post will link to this repo.
 - **What changed.**
   - The README has a "Reproducing the results" section: one row per step,
     with its `run.py` command, what it writes and its status. Fill in your
@@ -1600,26 +1611,9 @@ report's tables are updated from them (due Tue Nov 10).
     scratch space for notebooks, scripts and drafts; nothing in it is ever
     committed. Move any local files you had in `notebooks/` over.
 
-### 2026-10-28: the report lives on Overleaf, optionally cloned into `writeup/`
+### 2026-10-28: report drafts stay outside the repo
 
-- **Where to write.** The milestone report (and the proposal) stay in the
-  team's Overleaf project. Editing in the browser works exactly as before.
-- **Working on it next to the code (optional).** The repo ignores `writeup/`,
-  so you can clone the Overleaf project there and edit or preview it locally
-  without it ever entering this repo, which goes public at the end:
-  1. In Overleaf, open Account Settings → Git integration and generate your
-     own token. Tokens are personal; don't share them.
-  2. From the repo root, run the clone command shown under the project's
-     Overleaf menu → Git, with `writeup` as the target folder. Git asks for a
-     username (`git`) and a password (your token).
-  3. Pull before you edit, since others may be editing in Overleaf, and push
-     when done. Don't push LaTeX build files (`.aux`, `.log`, `.fls`,
-     `.fdb_latexmk`, `.synctex.gz`, `.out`, the compiled PDF): list them in
-     `writeup/.git/info/exclude`.
-- **Figures.** Overleaf only sees files inside its project, so copy figures
-  from `results/` into the Overleaf project rather than linking to them.
-- **Local preview** needs a TeX install (e.g. TinyTeX) and, in VS Code, the
-  LaTeX Workshop extension.
+`writeup/` is gitignored, so report drafts never enter this repository.
 
 ### 2026-10-12: data pipeline and provisional splits
 
@@ -1694,11 +1688,12 @@ report's tables are updated from them (due Tue Nov 10).
 
 - **Decision.** B3 changes from GlickFormer to the Maia-2 + GRU network at the
   core of the 2025 contest winner. It is run two ways: fine-tuned from
-  pretrained weights (the state-of-the-art reference) and trained from scratch
+  pretrained weights (a strong pretrained reference) and trained from scratch
   (a non-graph control). GlickFormer moves to the end of the stretch list. The
   proposal draft was edited to match.
 - **Why.** GlickFormer placed 11th in the 2024 contest and has no public code,
-  so it is neither state of the art nor cheap to reproduce faithfully. Maia-2
+  so it is neither the strongest available reference nor cheap to reproduce
+  faithfully. Maia-2
   has public PyTorch code and weights. The from-scratch run keeps a
   like-for-like comparison, because the pretrained model has already learned
   from a very large corpus of human games.
@@ -1715,7 +1710,7 @@ report's tables are updated from them (due Tue Nov 10).
     second (128 puzzles of 5 positions per step, mixed precision, 1.5 GB of GPU
     memory). That is roughly 1.3 minutes per epoch of 100k puzzles, counting
     model time only.
-  - Not checked: installing it in Colab.
+  - Not checked: installing it in a hosted notebook environment.
 - **Good to know.** Maia-2 was not trained on the first 10 plies of a game, so
   its outputs on opening positions are unreliable. On the puzzle in the
   proposal's Fig. 1 it gives the solution Qg8+ 45% at a 1100 rating and 84% at
@@ -1727,7 +1722,8 @@ report's tables are updated from them (due Tue Nov 10).
   license (`a9b5702`).
 - Added the project scaffold and the pinned environment (`c999699`):
   - `pyproject.toml` and `uv.lock`: Python 3.13 with versions pinned to
-    Colab's runtime; torch comes from the CUDA 12.8 index on Linux and Windows.
+    a common hosted runtime of the time; torch comes from the CUDA 12.8
+    index on Linux and Windows.
   - `tactigraph/`: a stub for each module, plus the graph schema and a working
     `make_dummy_graph()` in `graphs.py`, so the model can be built before the
     real graph builder exists.

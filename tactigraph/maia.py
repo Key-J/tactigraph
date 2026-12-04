@@ -8,8 +8,9 @@ hand-crafted features and ensemble.
 
 The network is run two ways on our splits:
 
-* Fine-tuned from the pretrained Maia-2 weights (``run.py --model b3``): the
-  state-of-the-art reference. It starts from a model that has learned from a
+* Fine-tuned from the pretrained Maia-2 weights (``run.py --model b3``): a
+  strong pretrained reference, our implementation of the core of the 2025
+  puzzle-rating contest winner's model. It starts from a model that has learned from a
   very large corpus of human games, so it is not a like-for-like comparison
   with the GNN.
 * Trained from scratch (``run.py --model b3-scratch``): the non-graph control,

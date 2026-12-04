@@ -6,7 +6,8 @@ when the model has an extra training objective (B3's Maia-2 cross-entropy
 term), and any loaders whose batches carry the true ratings in ``batch.y``
 and the puzzle IDs in ``batch.puzzle_id`` and have a ``.to(device)`` method. The GNN
 and, later, the Maia-2 baseline therefore train with the same optimizer, loss,
-early stopping and seeds, which is what makes "equally tuned" true.
+early stopping and seeds. (The tuning budgets still differ: see each model's
+search in ``run.py``.)
 
 What the loop does:
 

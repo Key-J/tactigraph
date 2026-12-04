@@ -4,8 +4,7 @@ version = "0.1.0"
 description = "Predicting chess puzzle difficulty with graph-of-graphs GNNs (CS224W project)"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
-# Exact versions, so every machine runs the same code (taken from Colab's
-# default runtime on 2026-10-12).
+# Exact versions, so every machine runs the same code (pinned on 2026-10-12).
 dependencies = [
     "torch==2.11.0",
     "torch-geometric==2.8.1",
