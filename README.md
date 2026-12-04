@@ -41,7 +41,7 @@ scale, the validation ratings have a standard deviation of about 395.
 | B1: training mean | nothing | 394.3 (one deterministic run) | – |
 | B2: LightGBM | hand-crafted features + sums and maxima of G1's node features | 281.2 ± 0.1 | 0.69 |
 | G0: GNN | setup move only | 358.0 ± 0.6 | 0.41 |
-| G1: GNN | + solution line | 246.3 ± 0.3 | 0.78 |
+| G1: GNN | + solution line | 246.2 ± 0.3 | 0.78 |
 | G2 Random: GNN | + random wrong moves as branches | 247.9 ± 0.5 | 0.78 |
 | G2 Forcing: GNN | + tempting wrong moves (checks, then captures) as branches | 232.5 ± 0.8 | 0.81 |
 | B3 from scratch | the solution line, Maia-2 + GRU network, no pretraining | 314.3 ± 0.2 | 0.60 |
@@ -64,8 +64,8 @@ and an exponential moving average of the weights.
 | Model | 30k | 100k | 300k |
 |---|---|---|---|
 | B2 | 287.3 ± 0.3 | 281.2 ± 0.1 | 276.3 ± 0.3 |
-| G1 | 267.4 ± 0.7 | 246.3 ± 0.3 | 228.8 (1 seed) |
-| G2 Forcing | 257.2 ± 1.1 | 232.5 ± 0.8 | 213.0 (1 seed) |
+| G1 | 267.4 ± 0.7 | 246.2 ± 0.3 | 228.8 (1 seed) |
+| G2 Forcing | 257.1 ± 1.1 | 232.5 ± 0.8 | 213.0 (1 seed) |
 | B3 fine-tuned | 255.6 ± 1.1 | 227.4 ± 0.1 | 214.3 ± 0.3 |
 | G2 + move probabilities | 230.1 ± 0.2 | 210.9 ± 0.3 | **195.4 ± 0.9** |
 
@@ -73,7 +73,7 @@ The headline validation number is **G2 + move probabilities at 300k training
 puzzles: RMSE 195.4 ± 0.9** (MAE 148.5, Spearman 0.87).
 
 Other results on validation (all in `results/metrics_val_summary.csv`):
-removing the rule edges from G1 (H1) costs 3.8 points (250.1 ± 0.4), while
+removing the rule edges from G1 (H1) costs 3.8 points (250.1 ± 0.3), while
 hiding the per-piece mobility counts costs 10.4 (256.7 ± 0.4); swapping the
 per-relation transformer for GATv2 or adding a jumping-knowledge readout does
 not help. Errors by rating band, theme and solution length are in
@@ -82,12 +82,37 @@ not help. Errors by rating band, theme and solution length are in
 
 ### Held-out test sets
 
-[[TEST: results table filled in after scoring]]
-
 The two test sets (older puzzles split like training, 300,811 puzzles; puzzles
-added to Lichess since September 2025, 509,595 puzzles) are scored once, at
-the end, with every analysis declared in advance in `PROGRESS.md` on
-2026-12-04 (git tag `prereg`).
+added to Lichess since September 2025, 509,595 puzzles, rated about 100 points
+lower on average) were scored once, at the end (git tag `test-step`), with
+every analysis declared in advance in `PROGRESS.md` on 2026-12-04 (git tag
+`prereg`). RMSE, mean ± s.d. over seeds:
+
+| Model | Validation | In-distribution test | New-puzzle test |
+|---|---|---|---|
+| B1: training mean | 394.3 (1 run) | 394.5 (1 run) | 448.3 (1 run) |
+| B2: LightGBM | 281.2 ± 0.1 | 282.8 ± 0.1 | 294.1 ± 0.2 |
+| G0 | 358.0 ± 0.6 | 359.0 ± 0.5 | 390.2 ± 2.2 |
+| G1 | 246.2 ± 0.3 | 247.6 ± 0.3 | 252.6 ± 0.9 |
+| G2 Forcing | 232.5 ± 0.8 | 232.2 ± 1.0 | 233.8 ± 0.5 |
+| B3 fine-tuned | 227.4 ± 0.1 | 227.5 ± 0.3 | 228.4 ± 0.5 |
+| G1 + move probabilities | 222.4 ± 0.3 | 223.1 ± 0.2 | 229.4 ± 0.2 |
+| G2 + move probabilities | 210.9 ± 0.3 | 211.0 ± 0.3 | 213.3 ± 0.6 |
+| B2 (300k) | 276.3 ± 0.3 | 277.6 ± 0.2 | 287.4 ± 0.3 |
+| G1 (300k) | 228.8 (1 run) | 230.2 (1 run) | 231.7 (1 run) |
+| G2 Forcing (300k) | 213.0 (1 run) | 212.4 (1 run) | 212.0 (1 run) |
+| B3 fine-tuned (300k) | 214.3 ± 0.3 | 213.4 ± 0.6 | 212.5 ± 0.5 |
+| G2 + move probabilities (300k) | 195.4 ± 0.9 | 195.5 ± 0.6 | 194.6 ± 0.9 |
+
+The in-distribution test set reproduces validation within 2 points and keeps
+its ranking. On the new puzzles the ranking holds with one exception: G1 +
+move probabilities (229.4) falls just behind fine-tuned B3 (228.4), every seed
+of B3 ahead. The trained GNNs from G1 on and B3 lose at most 6.3 points there,
+B2 about 11, G0 31 and the training mean 54 (its prediction is about 100
+points too high on new puzzles). The pre-registered
+analyses (seed ensembles, averages of G2 and B3, gaps within strata of
+solution length and mate-or-not, the shift of the average prediction) are in
+`results/metrics_test_*.csv` and `results/analysis/test_*.csv`.
 
 ## Quick start (no GPU, a few minutes)
 
@@ -96,10 +121,10 @@ After installing uv ([Setup](#setup), step 1):
 ```bash
 uv sync                          # Python 3.13 and every pinned dependency
 uv run pytest                    # the test suite; tests that need the data or Maia-2's weights skip
-uv run python run.py --demo      # CPU smoke test (being added): trains a small G1 on 1,000 bundled puzzles and compares it with B1
+uv run python run.py --demo      # CPU smoke test: trains a small G1 on 1,000 bundled puzzles and compares it with B1
 ```
 
-The demo (being added) needs no download and no GPU. Importing torch and PyG
+The demo needs no download and no GPU; its training takes under a minute. Importing torch and PyG
 can take a while on a slow disk, so the first command of every `uv run` may
 pause.
 
@@ -261,7 +286,7 @@ Times are for one run unless stated otherwise.
 | 11. Graph-construction figures | `--figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | seconds |
 | 12. Explainability | `--explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2`, then `--explain g2-maiamoves-aggrmax-ema` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | about 30 min, then 15 min |
 | 13. Held-out test sets (once, at the end) | `--predict-test --check-on-val --mmap-graphs --graph-cache-dir DIR` (a dry run on the validation subsample), then `--predict-test --mmap-graphs --graph-cache-dir DIR`, then `--evaluate-test`; to re-score released predictions after the official scoring, `--evaluate-test --out-dir DIR` | `results/analysis/test_step_check.csv` and `test_step_check.json`; `results/preds_test/<split>/<run>.csv` and `manifest.json`; `results/metrics_test.csv`, `metrics_test_summary.csv`, `metrics_test_bands.csv`, `metrics_test_ensembles.csv`; in `results/analysis/`: `test_averages.csv` and `val_averages.csv`, `test_indist_by_themes.csv`, `test_new_by_themes.csv`, `test_*_by_solution_plies.csv`, `test_shift.csv`, `test_pairs.csv`, `test_pairs_by_stratum.csv`, `test_pairs_adjusted.csv` (the analyses pre-registered in `PROGRESS.md`, 2026-12-04) | the G2 cache of the new puzzles needs about 27 GB of free disk |
-| 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | being added | | |
+| 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | `uv run python experiments/b2_maia_moves.py`; `uv run python experiments/bias_check.py` (see `experiments/README.md`) | `results/experiments/*.csv` | a few minutes each on a GPU |
 | 15. Blog figures | `--blog-figures` (after steps 10, 13 and 14, whose tables the charts read) | `results/figures/blog/*.png` and `06_build.gif`, 1,400 px wide | a few minutes on a CPU |
 
 **Notes on the steps.**

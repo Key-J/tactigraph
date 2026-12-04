@@ -62,6 +62,7 @@ from tactigraph.evaluate import (  # noqa: E402
     LEARNING_CURVE_SIZES,
     SERIES_COLORS,
     run_family,
+    summarize_runs,
     theme_label,
 )
 
@@ -315,27 +316,45 @@ def read_val_metrics(results_dir) -> pd.DataFrame:
 
 
 def read_val_summary(results_dir) -> pd.DataFrame:
-    """Read ``metrics_val_summary.csv`` (mean and s.d. over seeds per model) indexed by run family.
+    """Mean and s.d. over seeds per model on validation, computed from the per-run table.
 
-    The charts print and draw the means from this table, the one the facts
-    sheet and the README report, so a chart's numbers match the text to the
-    last digit (the table is rounded to two decimals, then rounded half up for
-    display). Per-seed dots come from ``metrics_val.csv``.
+    The means are recomputed from ``metrics_val.csv`` (four decimals per run)
+    with ``evaluate.summarize_runs``, the function that wrote
+    ``metrics_val_summary.csv``, rather than read from that summary: it is
+    rounded to two decimals, and rounding a rounded value again for display can
+    be off by 0.1 (246.2466 is stored as 246.25, which would print as 246.3).
 
     Args:
         results_dir: The results folder.
 
     Returns:
-        One row per model with ``seeds``, ``rmse_mean``, ``rmse_sd``, ...
+        One row per model, indexed by run family, with ``seeds``,
+        ``rmse_mean``, ``rmse_sd``, ...
     """
-    return pd.read_csv(Path(results_dir) / "metrics_val_summary.csv").set_index("run")
+    return summarize_runs(pd.read_csv(Path(results_dir) / "metrics_val.csv").set_index("run"))
+
+
+def read_test_summary(results_dir) -> pd.DataFrame:
+    """Mean and s.d. over seeds per model and test set, computed from ``metrics_test.csv`` (see ``read_val_summary``).
+
+    Args:
+        results_dir: The results folder.
+
+    Returns:
+        One row per model and test set, with columns ``model``, ``split``,
+        ``seeds``, ``rmse_mean``, ``rmse_sd``, ...
+    """
+    runs = pd.read_csv(Path(results_dir) / "metrics_test.csv")
+    parts = [summarize_runs(rows.drop(columns="split").set_index("run")).assign(split=split)
+             for split, rows in runs.groupby("split", sort=False)]
+    return pd.concat(parts).rename_axis("model").reset_index()
 
 
 def model_stats(summary: pd.DataFrame, metrics: pd.DataFrame, family: str) -> dict:
     """A model's validation RMSE: mean, s.d. and seed count from the summary, seed values from the runs.
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         metrics: ``metrics_val.csv`` indexed by run name.
         family: The run family.
 
@@ -481,7 +500,7 @@ def plot_main_results(summary: pd.DataFrame, metrics: pd.DataFrame, groups=MAIN_
     "1 seed".
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         metrics: ``metrics_val.csv`` indexed by run name (for the seed dots).
         groups: ``(group label, run families)`` pairs, top to bottom; models
             missing from the summary are skipped.
@@ -524,7 +543,7 @@ def plot_input_ablations(summary: pd.DataFrame, metrics: pd.DataFrame, reference
     each seed's RMSE minus full G1's mean.
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         metrics: ``metrics_val.csv`` indexed by run name (for the seed dots).
         reference: The full model's run family.
         ablations: ``(run family, label)`` pairs, top to bottom; models
@@ -572,7 +591,7 @@ def plot_architectures(summary: pd.DataFrame, metrics: pd.DataFrame, groups=ARCH
     points.
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         metrics: ``metrics_val.csv`` indexed by run name (for the seed dots).
         groups: ``(group label, ((run family, label), ...))`` pairs; models
             missing from the summary are skipped.
@@ -847,7 +866,7 @@ def learning_curve_table(summary: pd.DataFrame, family: str) -> pd.DataFrame:
     """One model's validation RMSE at each training size of ``LEARNING_CURVE_SIZES``.
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         family: The run family at the default size (e.g. ``"b2"``); the
             other sizes are the families with a size suffix (``"b2-n30k"``).
 
@@ -870,7 +889,7 @@ def plot_learning_curve(summary: pd.DataFrame, models=COMPARED_MODELS):
     visible around it. Each line ends in a direct label with its last value.
 
     Args:
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         models: Run families at the default size.
 
     Returns:
@@ -1005,9 +1024,9 @@ def _test_rmse_table(test_summary: pd.DataFrame, summary: pd.DataFrame, models) 
     """Mean and s.d. of RMSE per model and evaluation set.
 
     Args:
-        test_summary: ``metrics_test_summary.csv`` (columns ``model``,
+        test_summary: The test summary (``read_test_summary``; columns ``model``,
             ``split``, ``seeds``, ``rmse_mean``, ``rmse_sd``).
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         models: Run families to keep, in order.
 
     Returns:
@@ -1045,8 +1064,8 @@ def plot_test_results(test_summary: pd.DataFrame, summary: pd.DataFrame, models=
     single seed is drawn hollow (noted under the chart).
 
     Args:
-        test_summary: ``metrics_test_summary.csv``.
-        summary: ``metrics_val_summary.csv`` indexed by run family.
+        test_summary: The test summary (``read_test_summary``).
+        summary: The validation summary (``read_val_summary``), indexed by run family.
         models: Run families, top to bottom; models not scored on every set
             are skipped.
 
@@ -1145,7 +1164,7 @@ def plot_test_shift(shift: pd.DataFrame, models=TEST_RESULT_MODELS):
 # folder), and how to draw it from that folder. ``VAL_TABLES`` are the
 # validation summary (means and s.d., as reported) and the per-run table (the
 # seed dots).
-VAL_TABLES = ("metrics_val_summary.csv", "metrics_val.csv")
+VAL_TABLES = ("metrics_val.csv",)
 BLOG_CHARTS = (
     ("12_main_results.png", VAL_TABLES, lambda r: plot_main_results(read_val_summary(r), read_val_metrics(r))),
     ("13_ablations.png", VAL_TABLES, lambda r: plot_input_ablations(read_val_summary(r), read_val_metrics(r))),
@@ -1156,11 +1175,11 @@ BLOG_CHARTS = (
      lambda r: plot_themes(pd.read_csv(r / "analysis/val_by_themes.csv", index_col="themes"))),
     ("18_bands.png", ("analysis/val_by_band.csv",),
      lambda r: plot_bands(pd.read_csv(r / "analysis/val_by_band.csv", index_col="band"))),
-    ("19_learning_curve.png", ("metrics_val_summary.csv",), lambda r: plot_learning_curve(read_val_summary(r))),
+    ("19_learning_curve.png", ("metrics_val.csv",), lambda r: plot_learning_curve(read_val_summary(r))),
     ("20_reliance.png", tuple(f"analysis/reliance_{m}.csv" for m in RELIANCE_MODELS),
      lambda r: plot_reliance({m: pd.read_csv(r / f"analysis/reliance_{m}.csv") for m in RELIANCE_MODELS})),
-    ("21_test_results.png", ("metrics_test_summary.csv", "metrics_val_summary.csv"),
-     lambda r: plot_test_results(pd.read_csv(r / "metrics_test_summary.csv"), read_val_summary(r))),
+    ("21_test_results.png", ("metrics_test.csv", "metrics_val.csv"),
+     lambda r: plot_test_results(read_test_summary(r), read_val_summary(r))),
     ("22_test_shift.png", ("analysis/test_shift.csv",),
      lambda r: plot_test_shift(pd.read_csv(r / "analysis/test_shift.csv", index_col="model"))),
 )
@@ -1174,7 +1193,7 @@ def make_blog_figures(out_dir, results_dir) -> list[Path]:
             ``results/figures/blog``.
         results_dir: The results folder holding ``metrics_val.csv``,
             ``analysis/`` and, once the test sets are scored,
-            ``metrics_test_summary.csv``.
+            ``metrics_test.csv``.
 
     Returns:
         The paths written.

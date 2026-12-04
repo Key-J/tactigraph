@@ -33,7 +33,7 @@ def test_charts_from_the_committed_tables(tmp_path):
     names = {Path(path).name for path in paths}
     assert {"12_main_results.png", "13_ablations.png", "14_architectures.png", "17_themes.png",
             "18_bands.png", "19_learning_curve.png", "20_reliance.png"} <= names
-    assert ("21_test_results.png" in names) == (RESULTS / "metrics_test_summary.csv").exists()
+    assert ("21_test_results.png" in names) == (RESULTS / "metrics_test.csv").exists()
     for path in paths:
         assert mpimg.imread(path).shape[1] == BLOG_WIDTH_PX, path
 

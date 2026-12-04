@@ -44,15 +44,55 @@ After the milestone:
   is now on one machine
 - [x] Yuchen's share scored (2026-11-23): GATv2 and jumping knowledge, 3 seeds
   each
-- [ ] Held-out test sets: the step is built and tested (2026-11-23); it runs
-  once, in the final batch
-- [ ] Test-set evaluation (once, at the end), blog post, and the README's
-  reproduction steps (there is no final notebook; see the 2026-10-28 entry)
+- [x] Held-out test sets: predicted and scored once (2026-12-04, tag
+  `test-step`), with the analyses pre-registered (tag `prereg`)
+- [x] The README's reproduction steps, a CPU demo (`run.py --demo`), the
+  diagnostics in `experiments/` and the blog's figures (`run.py
+  --blog-figures`); the blog post is submitted separately
 
 Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-12-04: held-out test sets scored once; demo, experiments, blog figures
+
+- **Test predictions:** made at `fd66831` after `--check-on-val` passed for all
+  33 runs (every input rebuilt). The new-puzzle set hung once on the GPU, the
+  same pattern as on 11-19 (no output, GPU idle). The run was stopped and
+  resumed with the identical command; finished files were kept, and the
+  resume re-checked the commit and the checkpoint fingerprints. All 33
+  fingerprints in `results/preds_test/manifest.json` match hashes taken
+  before the batch.
+- **Scoring:** `--evaluate-test` ran once, at `4c59d24` (commit `063e08c`,
+  tag `test-step`). The validation averages reproduce 194.9 and 0.66, as
+  pre-registered. RMSE, mean ± s.d. over seeds (validation → in-distribution
+  test → new puzzles):
+  - B1 394.3 → 394.5 → 448.3;
+  - B2 281.2 → 282.8 → 294.1;
+  - G1 246.2 → 247.6 → 252.6;
+  - G2 232.5 → 232.2 → 233.8;
+  - B3 227.4 → 227.5 → 228.4;
+  - G2 + move probabilities 210.9 → 211.0 → 213.3;
+  - at 300k:
+    - B3 214.3 → 213.4 → 212.5;
+    - G2 + move probabilities 195.4 → 195.5 → **194.6 ± 0.9** (the headline).
+  - The G2 + B3 average at 300k (one seed each) scores 194.7 on new puzzles.
+  - The full table is in the README.
+- **Pre-registered claims** (every seed of A beats every seed of B):
+  - On both test sets, at 100k, B3 beats G2 and G2 + move probabilities beats both; at 300k G2 + move probabilities beats B3 (G2 at 300k is one seed, so it is not ranked). G1 + move probabilities, ahead of B3 on validation, falls just behind it on new puzzles (229.4 vs 228.4).
+  - New puzzles are rated 97.5 points lower; the trained models' average prediction drops by 71–81 points (73–83%), G0's by 34.
+  - The move probabilities' gain over G2 (21.2, then 20.5) changes by at most 3.2 points within any stratum of solution length × mate. B3's lead over G2 does not shrink (4.7, then 5.4). This is evidence, not proof, that Maia-2's help is not memorized games.
+- **Rounding:** every mean is now rounded from the per-run values (four decimals), not from the two-decimal summary tables; the blog charts and the README do so. Three reported validation numbers change by 0.1:
+  - G1 246.2 (not 246.3);
+  - H1's s.d. 0.3 (not 0.4);
+  - G2 at 30k 257.1 (not 257.2).
+- **Also:**
+  - `run.py --demo`: CPU, 1,000 bundled puzzles, G1 357.5 vs B1 391.0, under a minute of training.
+  - `experiments/b2_maia_moves.py`: B2 281.2 → 239.3 ± 0.3 with Maia-2's move probabilities, largest gains on pawn endgames, zugzwang, defensive and quiet moves.
+  - `experiments/bias_check.py`: each model's offset is the same on training and validation puzzles.
+  - `run.py --blog-figures`.
+  - The regression check passes: re-scoring validation leaves every committed table byte-identical.
 
 ### 2026-12-04: after the pre-registration (before any test score exists)
 

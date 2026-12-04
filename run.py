@@ -231,6 +231,19 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="draw the graph-construction figures for the example puzzle (results/figures/)",
     )
     parser.add_argument(
+        "--demo",
+        action="store_true",
+        help=(
+            "a quick end-to-end check on a CPU: B1 and a small G1 trained on the 1,000 bundled puzzles in "
+            "demo/puzzles.csv, scored on 300 more (needs no download and no GPU)"
+        ),
+    )
+    parser.add_argument(
+        "--rebuild-sample",
+        action="store_true",
+        help="with --demo: rewrite demo/puzzles.csv from the data (needs --data first)",
+    )
+    parser.add_argument(
         "--blog-figures",
         action="store_true",
         help=(
@@ -408,6 +421,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         or args.analyze
         or args.figures
         or args.blog_figures
+        or args.demo
         or args.describe
         or args.explain
         or args.predict_test
@@ -427,6 +441,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--check-on-val and --keep-test-caches apply to --predict-test")
     if args.predict_test and args.evaluate_test:
         parser.error("run --predict-test first and --evaluate-test after it, as two steps")
+    if args.rebuild_sample and not args.demo:
+        parser.error("--rebuild-sample applies to --demo")
     if args.out_dir is not None and not args.evaluate_test:
         parser.error("--out-dir applies to --evaluate-test")
     if (args.out_dir is not None and args.out_dir.resolve() != RESULTS_DIR.resolve()
@@ -2282,6 +2298,13 @@ def main(argv=None) -> None:
         return
     if args.blog_figures:
         draw_blog_figures()
+        return
+    if args.demo:
+        from tactigraph.demo import make_demo_sample, run_demo  # local import: loads torch only when needed
+
+        if args.rebuild_sample:
+            make_demo_sample(load_puzzles(processes=args.workers))
+        run_demo(seed=args.seed)
         return
     if args.explain:
         explain_runs(args.explain, args.workers)
