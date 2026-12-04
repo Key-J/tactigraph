@@ -231,6 +231,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         help="draw the graph-construction figures for the example puzzle (results/figures/)",
     )
     parser.add_argument(
+        "--blog-figures",
+        action="store_true",
+        help=(
+            "draw the blog post's figures (results/figures/blog/): diagrams, code output and charts from the "
+            "committed result tables; the test-set charts once the test sets are scored"
+        ),
+    )
+    parser.add_argument(
         "--explain",
         nargs="+",
         metavar="RUN",
@@ -399,6 +407,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         or args.evaluate
         or args.analyze
         or args.figures
+        or args.blog_figures
         or args.describe
         or args.explain
         or args.predict_test
@@ -1335,6 +1344,25 @@ ANALYSIS_DIR = RESULTS_DIR / "analysis"
 FIGURES_DIR = RESULTS_DIR / "figures"
 
 
+def draw_blog_figures() -> None:
+    """``--blog-figures``: draw every figure of the blog post into ``results/figures/blog/``.
+
+    The diagrams, the re-rendered graph figures and the code-output images
+    come from ``tactigraph.blog_diagrams`` (CPU only; one model is built to
+    read its settings and parameter count). The charts come from
+    ``tactigraph.blog_figures``, read from the result tables in ``results/``,
+    so rerunning this after ``--evaluate``, ``--analyze`` or
+    ``--evaluate-test`` keeps the figures in step with the tables. Every PNG
+    is 1,400 px wide, the size Medium shows at twice its column width.
+    """
+    from tactigraph.blog_diagrams import make_blog_diagrams  # local imports: load torch and matplotlib
+    from tactigraph.blog_figures import make_blog_figures
+
+    out_dir = FIGURES_DIR / "blog"
+    for path in make_blog_diagrams(out_dir) + make_blog_figures(out_dir, RESULTS_DIR):
+        print(f"figure -> {path}")
+
+
 def draw_figures() -> None:
     """Draw the figures that explain the graph construction (``tactigraph.figures``).
 
@@ -2251,6 +2279,9 @@ def main(argv=None) -> None:
         return
     if args.figures:
         draw_figures()
+        return
+    if args.blog_figures:
+        draw_blog_figures()
         return
     if args.explain:
         explain_runs(args.explain, args.workers)
