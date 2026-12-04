@@ -681,6 +681,55 @@ def plot_themes(theme_table: pd.DataFrame, models=THEME_MODELS):
     return fig
 
 
+def plot_b2_move_probabilities(theme_table: pd.DataFrame, most: int = 7, least: int = 4):
+    """Figure 15: B2's RMSE per theme without and with Maia-2's move probabilities as features.
+
+    A diagnostic for why B3 beats the graph models on quiet puzzles
+    (``experiments/b2_maia_moves.py``): if the gain from knowing which moves
+    people find is largest on the themes where B3 leads, that knowledge is
+    what B3 adds. One row per theme (at least ``THEME_MIN_COUNT`` puzzles): the
+    ``most`` themes with the largest gains and the ``least`` with the
+    smallest, separated by a dashed rule; an arrow from B2 to B2 with move
+    probabilities, and the change printed at the right.
+
+    Args:
+        theme_table: ``results/experiments/b2_maia_moves_themes.csv`` (columns
+            ``theme``, ``n``, ``b2``, ``b2_maia``, ``change``).
+        most: Rows with the largest gains.
+        least: Rows with the smallest gains.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    table = theme_table[theme_table["n"] >= THEME_MIN_COUNT].sort_values("change")
+    chosen = pd.concat([table.head(most), table.tail(least)])
+    color = model_style("b2")["color"]
+    with plt.rc_context(BLOG_RC):
+        fig, ax = _new_figure(0.42 * len(chosen) + 1.6)
+        for y, row in enumerate(chosen.itertuples(index=False)):
+            ax.annotate("", xy=(row.b2_maia, y), xytext=(row.b2, y),
+                        arrowprops=dict(arrowstyle="-|>", color=INK_SECONDARY, linewidth=1.5, shrinkA=6, shrinkB=7))
+            ax.scatter(row.b2, y, s=80, marker="o", facecolors=SURFACE, edgecolors=color, linewidths=2, zorder=4)
+            ax.scatter(row.b2_maia, y, s=90, marker="D", color=color, edgecolors=SURFACE, linewidths=0.8, zorder=4)
+            ax.text(1.03, y, format_value(row.change, sign=True), transform=blended_transform_factory(
+                ax.transAxes, ax.transData), ha="left", va="center", fontsize=FONT_VALUE)
+        ax.text(1.03, -0.85, "change", transform=blended_transform_factory(ax.transAxes, ax.transData),
+                ha="left", va="center", fontsize=FONT_NOTE, color=INK_SECONDARY)
+        if most and least and len(chosen) == most + least:
+            ax.axhline(most - 0.5, color=AXIS, linewidth=1, linestyle=(0, (4, 3)))
+        ax.set_yticks(range(len(chosen)), [_theme_row_label(r.theme, int(r.n)) for r in chosen.itertuples(index=False)])
+        ax.set_ylim(len(chosen) - 0.5, -0.5)
+        ax.set_xlabel("Validation RMSE (rating points; lower is better)")
+        _style_axes(ax)
+        handles = [Line2D([], [], linestyle="none", marker="o", markersize=9, markerfacecolor=SURFACE,
+                          markeredgecolor=color, markeredgewidth=2, label="B2"),
+                   Line2D([], [], linestyle="none", marker="D", markersize=9, color=color,
+                          label="B2 + Maia-2 move probabilities")]
+        fig.legend(handles=handles, loc="outside upper center", ncols=2, frameon=False,
+                   handletextpad=0.3, columnspacing=1.2, labelcolor=INK)
+    return fig
+
+
 def _band_name(band: str) -> str:
     """A rating band for a tick label: ``"400-800"`` -> ``"400–800"``, ``"2400+"`` -> ``"≥2400"``."""
     return "≥" + band.rstrip("+") if band.endswith("+") else band.replace("-", "–")
@@ -1101,6 +1150,8 @@ BLOG_CHARTS = (
     ("12_main_results.png", VAL_TABLES, lambda r: plot_main_results(read_val_summary(r), read_val_metrics(r))),
     ("13_ablations.png", VAL_TABLES, lambda r: plot_input_ablations(read_val_summary(r), read_val_metrics(r))),
     ("14_architectures.png", VAL_TABLES, lambda r: plot_architectures(read_val_summary(r), read_val_metrics(r))),
+    ("15_b2_maia_themes.png", ("experiments/b2_maia_moves_themes.csv",),
+     lambda r: plot_b2_move_probabilities(pd.read_csv(r / "experiments/b2_maia_moves_themes.csv"))),
     ("17_themes.png", ("analysis/val_by_themes.csv",),
      lambda r: plot_themes(pd.read_csv(r / "analysis/val_by_themes.csv", index_col="themes"))),
     ("18_bands.png", ("analysis/val_by_band.csv",),

@@ -262,6 +262,7 @@ Times are for one run unless stated otherwise.
 | 12. Explainability | `--explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2`, then `--explain g2-maiamoves-aggrmax-ema` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | about 30 min, then 15 min |
 | 13. Held-out test sets (once, at the end) | `--predict-test --check-on-val --mmap-graphs --graph-cache-dir DIR` (a dry run on the validation subsample), then `--predict-test --mmap-graphs --graph-cache-dir DIR`, then `--evaluate-test`; to re-score released predictions after the official scoring, `--evaluate-test --out-dir DIR` | `results/analysis/test_step_check.csv` and `test_step_check.json`; `results/preds_test/<split>/<run>.csv` and `manifest.json`; `results/metrics_test.csv`, `metrics_test_summary.csv`, `metrics_test_bands.csv`, `metrics_test_ensembles.csv`; in `results/analysis/`: `test_averages.csv` and `val_averages.csv`, `test_indist_by_themes.csv`, `test_new_by_themes.csv`, `test_*_by_solution_plies.csv`, `test_shift.csv`, `test_pairs.csv`, `test_pairs_by_stratum.csv`, `test_pairs_adjusted.csv` (the analyses pre-registered in `PROGRESS.md`, 2026-12-04) | the G2 cache of the new puzzles needs about 27 GB of free disk |
 | 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | being added | | |
+| 15. Blog figures | `--blog-figures` (after steps 10, 13 and 14, whose tables the charts read) | `results/figures/blog/*.png` and `06_build.gif`, 1,400 px wide | a few minutes on a CPU |
 
 **Notes on the steps.**
 
