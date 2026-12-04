@@ -348,29 +348,40 @@ Times are for one run unless stated otherwise.
 Prediction files, logs and checkpoints are not committed (they are large and
 `.gitignore` excludes them); the metric tables and figures in `results/` are.
 The GitHub Release `submission` (visible to repository collaborators) holds
-the validation and test predictions of every run, the metric tables and the
-training logs, so every table can be regenerated without retraining.
+them as four archives, which unzip into place from the repository root:
 
-Download it in the browser (the repository page → Releases → `submission` →
-Assets), or with the GitHub CLI:
+- `test_predictions.zip`: `results/preds_test/` (the 33 test runs on both test
+  sets, and `manifest.json` with the code commit and checkpoint fingerprints);
+- `validation_predictions.zip`: `results/preds/` (89 of the 95 validation
+  runs; the six runs of H1 and B3 from scratch were scored on another machine,
+  and their recorded rows stay in the tables);
+- `test_checkpoints.zip`: `checkpoints/` for the 26 trained runs of the test
+  step, so `--predict-test` can be rerun without training;
+- `training_logs.zip`: `results/logs/`, one row per epoch;
+
+plus `SHA256SUMS`. Download them in the browser (the repository page →
+Releases → `submission` → Assets), or with the GitHub CLI:
 
 ```bash
 gh auth login
 gh release download submission
+sha256sum -c SHA256SUMS
 ```
 
 **Re-score without a GPU:**
 
 1. `uv run python run.py --data` (the true ratings and splits).
-2. Put the validation predictions in `results/preds/` and the test predictions
-   in `results/preds_test/` (with their `<split>/` subfolders).
-3. Run `uv run python run.py --evaluate` and `uv run python run.py --analyze`
-   (they rewrite the validation tables in `results/`), and
-   `uv run python run.py --evaluate-test --out-dir rescore` (it writes the
-   test tables under `rescore/`; the committed `results/metrics_test.csv`
-   shows the official scoring is done, so this is allowed).
-4. Compare with the committed tables: `git diff results/` for validation, and
-   `rescore/metrics_test*.csv` against `results/metrics_test*.csv`.
+2. `unzip test_predictions.zip` and `unzip validation_predictions.zip` in the
+   repository root.
+3. `uv run python run.py --evaluate-test --out-dir rescore` writes the test
+   tables under `rescore/` (allowed because the committed
+   `results/metrics_test.csv` shows the official scoring is done);
+   `uv run python run.py --evaluate` and `--analyze` rewrite the validation
+   tables in `results/`.
+4. Compare: `cmp rescore/metrics_test.csv results/metrics_test.csv` (and the
+   other `rescore/` tables against `results/`), and
+   `git diff --stat -- 'results/*.csv'` for validation (no output means
+   every table is reproduced).
 
 ## Code map
 
