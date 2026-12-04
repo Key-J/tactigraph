@@ -56,6 +56,59 @@ implemented), then a GlickFormer baseline.
 
 ## Log
 
+### 2026-12-04: pre-registration of the held-out test analyses (before any test score exists)
+
+Written while `run.py --predict-test --check-on-val` runs (started 00:39),
+before any test-set prediction exists, and pushed with the annotated tag
+`prereg`. No test metric has been computed. Any later change to these
+definitions will be logged here as a deviation.
+
+**Models and test sets.** The 33 runs of `TEST_MODELS` (decided 2026-11-18):
+at 100k training puzzles, B1 (one run) and three seeds each of B2, G0, G1, G2,
+fine-tuned B3, G1 + move probabilities and G2 + move probabilities; at 300k,
+three seeds each of B2, B3 and G2 + move probabilities, and one seed each of
+G1 and G2. Test sets: older puzzles split like training (in-distribution,
+300,811) and puzzles new since September 2025 (509,595), both RD ≤ 80.
+
+**Headline.** G2 + move probabilities at 300k: mean ± s.d. of its three
+seeds' RMSE on the new-puzzle test set, reported next to B1, fine-tuned B3 at
+300k and the G2 + B3 average at 300k, whatever the order.
+
+**Tables, all reported whatever they show:**
+1. Per run and test set: RMSE, MAE, Spearman, bias, mean prediction and mean
+   label; per model, mean ± s.d. over seeds; RMSE per 400-point band.
+2. Seed ensembles (a model's seeds averaged per puzzle), in their own table,
+   never compared with per-seed means.
+3. Equal-weight prediction averages, with the correlation of the two members'
+   errors: G2 + B3 at 300k (seed 0 with seed 0); G2 + B3 at 100k (seed k with
+   seed k); G2 + move probabilities with B3 at 100k and at 300k (seed k with
+   seed k). The same averages on validation (G2 + B3 at 300k must reproduce
+   194.9 and 0.66).
+4. Breakdowns per test set by theme and by solution length, with the
+   validation definitions (themes with at least 1,000 puzzles).
+5. Distribution shift: each model's average prediction on new vs older
+   puzzles, against the labels' move.
+6. Gaps between the pairs in `TEST_PAIRS` (B3 − G2, G2 + move probabilities
+   − G2, and G2 + move probabilities − B3 at 100k and at 300k) on each test
+   set, overall and within strata of solution length (1, 3, 5, 7+ plies) and
+   mate vs non-mate (at least 1,000 puzzles per stratum); plus, as a labelled
+   diagnostic only, an offset-adjusted gap in which each run's test bias is
+   replaced by its validation bias: sqrt(RMSE² − bias² + (bias − bias_val)²).
+   Raw RMSE stays the headline.
+
+**Claim rules.** "A beats B" on a test set only if every seed of A beats every
+seed of B; otherwise "level". Single-seed results (G1 and G2 at 300k, the
+G2 + B3 average at 300k) are reported but not ranked, and G2 and B3 at 300k
+stay unordered (decision of 2026-11-18). The new puzzles' source games are
+probably, but not verifiably, newer than Maia-2's training games: an
+advantage of a Maia-2-based model that holds within the strata above on the
+new puzzles is evidence, not proof, that it does not come from memorized
+games; a shrink seen only in the aggregate is attributed to the change in the
+puzzle mix.
+
+**No adjustment.** No bias correction or recalibration on test; no model,
+seed, pair or metric is added or dropped after scoring.
+
 ### 2026-12-01: how Yuchen's runs were made (Narval A100), and running on a Slurm cluster
 
 For the record only: the six runs were scored on 2026-11-23 (the entry below),
