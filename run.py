@@ -155,6 +155,18 @@ TEST_PAIRS = (
     ("g2-maiamoves-aggrmax-ema", "b3-ema"),
     ("g2-maiamoves-aggrmax-ema-n300k", "b3-ema-n300k"),
 )
+# Equal-weight averages of a graph model and B3, pre-registered on 2026-12-04
+# (PROGRESS, tag `prereg`): (model_a, model_b, seeds), each seed k of model_a
+# averaged with seed k of model_b. G2 + B3 at 300k (seed 0) is the validation
+# result 194.9; scored on validation and on both test sets by --evaluate-test
+# (tactigraph.heldout.average_metrics).
+TEST_AVERAGES = (
+    ("g2-aggrmax-ema-n300k", "b3-ema-n300k", (0,)),
+    ("g2-aggrmax-ema", "b3-ema", (0, 1, 2)),
+    ("g2-maiamoves-aggrmax-ema", "b3-ema", (0, 1, 2)),
+    ("g2-maiamoves-aggrmax-ema-n300k", "b3-ema-n300k", (0, 1, 2)),
+)
+TEST_THEME_MIN_COUNT = 1000  # themes (and pair-gap strata) need this many test puzzles
 TEST_PREDS_DIR = RESULTS_DIR / "preds_test"
 PREDICTION_TOLERANCE = 0.01  # B2 retrained on the CPU: exact up to the files' two decimals
 # A checkpoint reloaded for the test step must reproduce its validation
@@ -179,8 +191,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         ``evaluate``, ``analyze``, ``figures``, ``model``, ``graph``, ``branches``,
         ``ablation``, ``arch``, ``tune``, ``ema``, ``train_size``,
         ``mmap_graphs``, ``graph_cache_dir``, ``predict_test``,
-        ``check_on_val``, ``keep_test_caches``, ``evaluate_test``, ``seed``
-        and ``workers``.
+        ``check_on_val``, ``keep_test_caches``, ``evaluate_test``, ``out_dir``,
+        ``seed`` and ``workers``.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
@@ -359,8 +371,17 @@ def parse_args(argv=None) -> argparse.Namespace:
         "--evaluate-test",
         action="store_true",
         help=(
-            "once, after --predict-test: score the test predictions -> results/metrics_test*.csv, "
-            "results/analysis/test_shift.csv and test_pairs.csv; refuses to score a second time"
+            "once, after --predict-test: score the test predictions -> results/metrics_test*.csv and "
+            "results/analysis/test_*.csv (the analyses pre-registered on 2026-12-04); refuses to score a second time"
+        ),
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        metavar="DIR",
+        help=(
+            "with --evaluate-test: write the tables under DIR instead of results/, e.g. to re-score the released "
+            "test predictions and compare with the committed tables"
         ),
     )
     parser.add_argument("--seed", type=int, default=0, help="random seed (default: 0)")
@@ -397,6 +418,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--check-on-val and --keep-test-caches apply to --predict-test")
     if args.predict_test and args.evaluate_test:
         parser.error("run --predict-test first and --evaluate-test after it, as two steps")
+    if args.out_dir is not None and not args.evaluate_test:
+        parser.error("--out-dir applies to --evaluate-test")
+    if (args.out_dir is not None and args.out_dir.resolve() != RESULTS_DIR.resolve()
+            and not (RESULTS_DIR / "metrics_test.csv").exists()):
+        parser.error("--out-dir re-scores the test sets after the official scoring: results/metrics_test.csv must exist")
     if args.predict_test and not args.mmap_graphs:
         parser.error("--predict-test needs --mmap-graphs: the test sets' graph caches are larger than memory")
     if args.position_input != "graph" and (args.model != "gnn" or args.tune or args.mmap_graphs):
@@ -2025,64 +2051,183 @@ def run_predict_test(args: argparse.Namespace) -> None:
     print(f"test predictions -> {TEST_PREDS_DIR} ({len(names)} runs x {len(splits)} test sets)")
 
 
-def evaluate_test_sets(preds_dir=TEST_PREDS_DIR, out_dir=RESULTS_DIR, workers: int = 1, run_names=None) -> pd.DataFrame:
-    """``--evaluate-test``: score the test predictions, once.
-
-    Writes ``metrics_test_summary.csv`` (mean and s.d. over seeds, per model
-    and test set) and ``metrics_test_bands.csv`` under ``out_dir``, and under
-    ``out_dir/analysis/``: ``test_shift.csv`` (``tactigraph.heldout.shift_table``)
-    and ``test_pairs.csv`` (``tactigraph.heldout.pair_gaps`` for
-    ``TEST_PAIRS``); ``metrics_test.csv`` (one row per run and test set) is
-    written last, since its presence marks the test sets as scored.
+def prediction_averages(path_of, puzzles: pd.DataFrame) -> pd.DataFrame:
+    """Score the pre-registered equal-weight averages (``TEST_AVERAGES``) on one evaluation set.
 
     Args:
-        preds_dir: Folder with ``<split>/<run>.csv`` from ``--predict-test``.
-        out_dir: Where the tables go (``results/``).
+        path_of: A function from a run name (e.g. ``b3-ema_seed1``) to its
+            prediction CSV, or ``None`` when that file is not available; pairs
+            with a missing file are skipped.
+        puzzles: The evaluation set (columns ``PuzzleId`` and ``Rating``).
+
+    Returns:
+        One row per pair and seed: ``model_a``, ``model_b``, ``seed``, the
+        ``compute_metrics`` columns of the averaged prediction and
+        ``error_correlation`` (``tactigraph.heldout.average_metrics``).
+    """
+    from tactigraph.heldout import average_metrics
+
+    rows = []
+    for model_a, model_b, seeds in TEST_AVERAGES:
+        for seed in seeds:
+            path_a, path_b = path_of(f"{model_a}_seed{seed}"), path_of(f"{model_b}_seed{seed}")
+            if path_a is not None and path_b is not None:
+                rows.append({"model_a": model_a, "model_b": model_b, "seed": seed, **average_metrics(path_a, path_b, puzzles)})
+    return pd.DataFrame(rows)
+
+
+def evaluate_test_sets(
+    preds_dir=TEST_PREDS_DIR, out_dir=RESULTS_DIR, workers: int = 1, run_names=None, val_metrics=None, val_preds_dir=PREDS_DIR
+) -> pd.DataFrame:
+    """``--evaluate-test``: score the test predictions, once, with the analyses pre-registered on 2026-12-04.
+
+    Everything that could stop the scoring is checked before any test file is
+    read: the prediction step finished (its manifest), every prediction file
+    exists, every run has a validation bias, and (when scoring the full
+    ``TEST_MODELS``) every pre-registered average and pair is present. Every
+    table is then computed before anything is written, and
+    ``metrics_test.csv`` is written last and atomically: its presence marks
+    the test sets as scored, so a failure leaves no partial scoring behind.
+    Under ``out_dir``:
+
+    * ``metrics_test_summary.csv``: mean and s.d. over seeds, per model and test set;
+    * ``metrics_test_bands.csv``: RMSE per 400-point band, per run and test set;
+    * ``metrics_test_ensembles.csv``: each model's seed ensemble (its seeds'
+      predictions averaged per puzzle), per test set, reported on its own;
+    * ``analysis/test_averages.csv`` and ``analysis/val_averages.csv``: the
+      equal-weight averages of ``TEST_AVERAGES`` (seed k with seed k) and
+      their members' error correlation, on each test set and on the
+      validation subsample (from ``val_preds_dir``; pairs whose validation
+      files are missing are skipped with a note);
+    * ``analysis/<split>_by_themes.csv`` (themes with at least
+      ``TEST_THEME_MIN_COUNT`` puzzles) and ``<split>_by_solution_plies.csv``:
+      each model's RMSE and bias per group, as ``val_by_*.csv`` for validation;
+    * ``analysis/test_shift.csv`` (``tactigraph.heldout.shift_table``);
+    * ``analysis/test_pairs.csv`` (``pair_gaps`` for ``TEST_PAIRS``),
+      ``analysis/test_pairs_by_stratum.csv`` (``pair_gaps_by_stratum``:
+      overall and per stratum, with the per-seed claim rule) and
+      ``analysis/test_pairs_adjusted.csv`` (the raw gaps next to the gaps
+      after removing each run's validation offset, ``offset_adjusted_rmse``:
+      a labelled diagnostic, not the reported metric);
+    * ``metrics_test.csv``: one row per run and test set (last).
+
+    Args:
+        preds_dir: Folder with ``<split>/<run>.csv`` and ``manifest.json`` from
+            ``--predict-test``.
+        out_dir: Where the tables go (``results/``, or another folder to
+            re-score after the official scoring).
         workers: Processes to use if the split table has to be built.
         run_names: Runs to score; ``None`` means every run of ``TEST_MODELS``.
+        val_metrics: ``metrics_val.csv`` with each run's validation bias, for
+            the offset-adjusted gaps; ``None`` means ``results/metrics_val.csv``.
+        val_preds_dir: Folder with the validation prediction files, for the
+            validation averages.
 
     Returns:
         The summary table.
 
     Raises:
         SystemExit: If the test sets were already scored (``metrics_test.csv``
-            exists), or a prediction file is missing.
+            exists in ``out_dir``), the prediction step did not finish, a
+            prediction file or a validation bias is missing, or a
+            pre-registered average or pair has no runs.
     """
-    from tactigraph.heldout import TEST_SPLITS, pair_gaps, shift_table
+    from tactigraph.heldout import TEST_SPLITS, offset_adjusted_rmse, pair_gaps, pair_gaps_by_stratum, shift_table
 
-    out_dir, preds_dir = Path(out_dir), Path(preds_dir)
+    out_dir, preds_dir, val_preds_dir = Path(out_dir), Path(preds_dir), Path(val_preds_dir)
     target = out_dir / "metrics_test.csv"
     if target.exists():
         raise SystemExit(f"{target} exists: the test sets are scored once (delete it only to redo a failed scoring)")
+    manifest = preds_dir / "manifest.json"
+    if not manifest.exists() or "finished" not in json.loads(manifest.read_text()):
+        raise SystemExit(f"{manifest} is missing or has no 'finished' time: let --predict-test run to the end first")
     names = run_names or heldout_run_names()
     missing = [f"{split}/{name}.csv" for split in TEST_SPLITS for name in names if not (preds_dir / split / f"{name}.csv").exists()]
     if missing:
         raise SystemExit(f"{len(missing)} test prediction files are missing, e.g. {missing[0]}; run --predict-test")
+    if run_names is None:  # every pre-registered average and pair must be scored
+        declared = [f"{model}_seed{seed}" for a, b, seeds in TEST_AVERAGES for model in (a, b) for seed in seeds]
+        declared += [f"{model}_seed0" for pair in TEST_PAIRS for model in pair]
+        absent = sorted(set(declared) - set(names))
+        if absent:
+            raise SystemExit(f"pre-registered runs missing from TEST_MODELS: {', '.join(absent)}")
+    val_bias = pd.read_csv(val_metrics or RESULTS_DIR / "metrics_val.csv").set_index("run")["bias"]
+    no_bias = sorted(set(names) - set(val_bias.index))
+    if no_bias:
+        raise SystemExit(f"no validation bias for {', '.join(no_bias)} in metrics_val.csv (needed for the adjusted gaps)")
+    families = list(dict.fromkeys(run_family(name) for name in names))
+    pairs = [pair for pair in TEST_PAIRS if set(pair) <= set(families)]
+
     puzzles = load_puzzles(processes=workers)
-    rows, bands = [], []
+    val_averages = prediction_averages(
+        lambda name: val_preds_dir / f"{name}.csv" if (val_preds_dir / f"{name}.csv").exists() else None,
+        select_puzzles(puzzles, "val", n=VAL_SAMPLE),
+    )
+    if len(val_averages) < sum(len(seeds) for *_, seeds in TEST_AVERAGES):
+        print(f"note: validation averages for {len(val_averages)} of the pre-registered pairs (prediction files missing in {val_preds_dir})")
+    rows, bands, ensembles, averages, strata, breakdowns = [], [], [], [], [], {}
     for split in TEST_SPLITS:
         evaluation_set = select_puzzles(puzzles, split)
-        for name in names:
-            metrics, by_band = score_run(preds_dir / split / f"{name}.csv", evaluation_set)
+        paths = [preds_dir / split / f"{name}.csv" for name in names]
+        for name, path in zip(names, paths):
+            metrics, by_band = score_run(path, evaluation_set)
             rows.append({"run": name, "split": split, **metrics})
             bands.append(by_band.reset_index(names="band").assign(run=name, split=split))
+        ensembles.append(score_ensembles(paths, evaluation_set).reset_index().assign(split=split))
+        averages.append(
+            prediction_averages(lambda name: preds_dir / split / f"{name}.csv" if name in names else None, evaluation_set)
+            .assign(split=split)
+        )
+        breakdowns[f"{split}_by_themes.csv"] = breakdown_table(evaluation_set, paths, "themes", TEST_THEME_MIN_COUNT)
+        breakdowns[f"{split}_by_solution_plies.csv"] = breakdown_table(evaluation_set, paths, "solution_plies")
+        strata.append(pair_gaps_by_stratum(paths, evaluation_set, pairs, TEST_THEME_MIN_COUNT).assign(split=split))
+    del puzzles
     metrics = pd.DataFrame(rows)
     summary = pd.concat(
         [summarize_runs(metrics[metrics["split"] == split].set_index("run")).assign(split=split) for split in TEST_SPLITS]
     )
     summary = summary.rename_axis("model").reset_index()
-    families = list(dict.fromkeys(run_family(name) for name in names))
     shift = shift_table(metrics, families)
     shift = shift.round(1).assign(followed=shift["followed"].round(3))
-    gaps = pair_gaps(summary, [pair for pair in TEST_PAIRS if set(pair) <= set(families)]).round(1)
+    gaps = pair_gaps(summary, pairs).round(1)
+    # Diagnostic: the same gaps after removing each run's validation offset (its validation bias).
+    adjusted = metrics.copy()
+    adjusted["rmse_adjusted"] = [
+        offset_adjusted_rmse(rmse, bias, val_bias[run]) for run, rmse, bias in adjusted[["run", "rmse", "bias"]].itertuples(index=False)
+    ]
+    adjusted["model"] = adjusted["run"].map(run_family)
+    adjusted_mean = adjusted.groupby(["model", "split"])["rmse_adjusted"].mean().unstack("split")
+    adjusted_gaps = pd.DataFrame(
+        [
+            {"model_a": a, "model_b": b, **{f"adj_gap_{split}": adjusted_mean.loc[a, split] - adjusted_mean.loc[b, split] for split in TEST_SPLITS}}
+            for a, b in pairs
+        ],
+        columns=["model_a", "model_b"] + [f"adj_gap_{split}" for split in TEST_SPLITS],
+    )
+    if not gaps.empty:  # the raw gaps next to the adjusted ones
+        adjusted_gaps = gaps.merge(adjusted_gaps, on=["model_a", "model_b"], how="left")
+    adjusted_gaps = adjusted_gaps.round(1)
+    ensembles = pd.concat(ensembles, ignore_index=True)
+    averages = pd.concat(averages, ignore_index=True)
+    strata = pd.concat(strata, ignore_index=True)
+
     (out_dir / "analysis").mkdir(parents=True, exist_ok=True)
     summary.round(2).to_csv(out_dir / "metrics_test_summary.csv", index=False)
     pd.concat(bands)[["run", "split", "band", "n", "rmse", "mae", "bias"]].round(1).to_csv(
         out_dir / "metrics_test_bands.csv", index=False
     )
+    ensembles.round(2).to_csv(out_dir / "metrics_test_ensembles.csv", index=False)
+    averages.round(4).to_csv(out_dir / "analysis" / "test_averages.csv", index=False)
+    val_averages.round(4).to_csv(out_dir / "analysis" / "val_averages.csv", index=False)
+    for name, table in breakdowns.items():
+        table.round(1).to_csv(out_dir / "analysis" / name, index_label=name.split("_by_")[1][: -len(".csv")])
     shift.to_csv(out_dir / "analysis" / "test_shift.csv")
     gaps.to_csv(out_dir / "analysis" / "test_pairs.csv", index=False)
-    metrics.round(4).to_csv(target, index=False)  # last: it marks the test sets as scored
+    strata.round(2).to_csv(out_dir / "analysis" / "test_pairs_by_stratum.csv", index=False)
+    adjusted_gaps.to_csv(out_dir / "analysis" / "test_pairs_adjusted.csv", index=False)
+    unfinished = target.with_name(target.name + ".unfinished")  # last, and atomic: it marks the test sets as scored
+    metrics.round(4).to_csv(unfinished, index=False)
+    os.replace(unfinished, target)
     print(summary.pivot(index="model", columns="split", values="rmse_mean").round(1).to_string())
     print(f"test metric tables -> {out_dir}")
     return summary
@@ -2114,7 +2259,7 @@ def main(argv=None) -> None:
         run_predict_test(args)
         return
     if args.evaluate_test:
-        evaluate_test_sets(workers=args.workers)
+        evaluate_test_sets(out_dir=args.out_dir or RESULTS_DIR, workers=args.workers)
         return
     if args.describe:
         describe_puzzle(args.describe, args.graph)
