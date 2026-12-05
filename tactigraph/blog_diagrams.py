@@ -30,7 +30,7 @@ Files written to ``out_dir`` (ids of ``blog/figures.md``):
 * ``08_heterodata``: the printed ``HeteroData`` of the same puzzle (rearranged
   into columns, as a note in the image says);
 * ``09_message_passing``: one layer's update of one piece, then the readout;
-* ``10_equations``: the attention weights and the layer update (mathtext);
+* ``10_equations``: the attention weights and the layer update, numbered and set in Computer Modern (mathtext);
 * ``11_model``: the whole model, with its sizes;
 * ``16_fusion``: Maia-2's move probabilities appended to a move edge.
 
@@ -786,9 +786,14 @@ UPDATE_EQUATION = (
 
 
 def draw_equations():
-    """10: the per-relation attention weights and the layer update, each with a plain-English gloss.
+    """10: the per-relation attention weights (top) and the layer update (bottom), typeset as equations.
 
-    The update uses a maximum over relations only if the reported models do
+    Set in Computer Modern, matplotlib's ``cm`` math font, which looks like
+    LaTeX and needs no TeX installation, so the equations read like those of a
+    paper; the symbols are explained in the blog's caption, in the post's own
+    font. Both equations share one font size, the largest at which the wider
+    one fits the figure (measured, not guessed). The update uses a maximum
+    over relations only if the reported models do
     (``model_summary()["relation_aggr"]``); otherwise the figure is refused,
     so it cannot show the wrong operator.
 
@@ -801,19 +806,18 @@ def draw_equations():
     summary = model_summary()
     if summary["relation_aggr"] != "max":
         raise ValueError(f"the update equation shows a max over relations, the model uses {summary['relation_aggr']}")
-    fig, ax = _canvas(3.75)
-    gloss = {"ha": "left", "va": "top", "fontsize": LABEL_SIZE, "color": INK_SECONDARY}
-    ax.text(0.1, 3.4, ATTENTION_EQUATION, ha="left", va="center", fontsize=FONT_SIZE + 1, color=INK)
-    ax.text(0.1, 2.95, _wrap("How much piece $v$ listens to neighbor $u$, compared only with $v$'s other "
-                             "neighbors under the same relation $r$.", 6.8, LABEL_SIZE), **gloss)
-    ax.text(0.1, 1.9, UPDATE_EQUATION, ha="left", va="center", fontsize=FONT_SIZE, color=INK)
-    after = " A feed-forward block follows in every layer." if summary["feed_forward"] else ""
-    ax.text(0.1, 1.3, _wrap("Each relation sends one weighted message; per feature the strongest relation "
-                            "wins; then the piece's own vector, a residual connection and LayerNorm." + after,
-                            6.8, LABEL_SIZE), **gloss)
-    ax.text(0.1, 0.3, f"$d$ = {summary['head_width']}: the width of one of the {summary['heads']} attention "
-            f"heads ({summary['hidden']} / {summary['heads']}); $e_{{uv}}$: the edge's features",
-            ha="left", va="center", fontsize=SMALL_SIZE, color=INK_SECONDARY)
+    fig, ax = _canvas(2.0)
+    texts = [ax.text(BLOG_WIDTH_INCHES / 2, y, equation, ha="center", va="center", color=INK, math_fontfamily="cm")
+             for y, equation in ((1.45, ATTENTION_EQUATION), (0.6, UPDATE_EQUATION))]
+    renderer = fig.canvas.get_renderer()
+    usable = (BLOG_WIDTH_INCHES - 0.4) * fig.dpi  # 0.2 in of margin on each side
+    size = FONT_SIZE + 2
+    while size > SMALL_SIZE:  # shrink in half points until the wider equation fits
+        for text in texts:
+            text.set_fontsize(size)
+        if max(text.get_window_extent(renderer).width for text in texts) <= usable:
+            break
+        size -= 0.5
     return fig
 
 
