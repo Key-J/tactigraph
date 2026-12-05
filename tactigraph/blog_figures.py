@@ -147,9 +147,9 @@ MAIN_RESULT_GROUPS = (
 # Figure 13: G1 retrained with one input hidden or removed, against full G1.
 ABLATION_REFERENCE = "g1-aggrmax-ema"
 INPUT_ABLATIONS = (
-    ("g1-nodeg-aggrmax-ema", "degree counts hidden"),
+    ("g1-nodeg-aggrmax-ema", "rule-edge counts hidden"),
     ("g1-notime-aggrmax-ema", "time step hidden"),
-    ("g1-norule-aggrmax-ema", "rule edges removed (H1)"),
+    ("g1-norule-aggrmax-ema", "rule edges removed"),
     ("g1-nomob-aggrmax-ema", "mobility counts hidden"),
 )
 
@@ -200,7 +200,8 @@ RELIANCE_MISSING = "n/a (no Maia-2 inputs)"  # printed where a model lacks the r
 
 # Figures 21 and 22: the models scored on the held-out test sets, and the
 # evaluation sets with their labels and marker shapes.
-TEST_RESULT_MODELS = ("b1", "b2", "g1-aggrmax-ema", "g2-aggrmax-ema", "b3-ema", "g2-maiamoves-aggrmax-ema",
+TEST_RESULT_MODELS = ("b1", "b2", "g1-aggrmax-ema", "g2-aggrmax-ema", "b3-ema", "g1-maiamoves-aggrmax-ema",
+                      "g2-maiamoves-aggrmax-ema",
                       "b3-ema-n300k", "g2-maiamoves-aggrmax-ema-n300k")
 EVALUATION_SETS = (
     ("val", "Validation", "o"),
