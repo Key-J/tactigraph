@@ -1055,15 +1055,15 @@ def write_build_animation(gif_path, png_path, row: dict = EXAMPLE_PUZZLE) -> lis
 # 23: the edge types at a glance
 # ---------------------------------------------------------------------------
 
-# A small position whose rule edges illustrate the three rule relations:
-# (relation, from square, to square) must be edges of graphs.rule_edges.
-EDGE_EXAMPLE_FEN = "3k4/8/3p4/4P3/8/5N2/8/3R2K1 w - - 0 1"
-EDGE_EXAMPLES = (("attacks", chess.D1, chess.D6), ("defends", chess.F3, chess.E5), ("xray", chess.D1, chess.D8))
+# A small position whose rule edges are exactly one of each rule relation
+# (checked in draw_edge_types against graphs.rule_edges): (relation, from, to).
+EDGE_EXAMPLE_FEN = "3k4/8/8/3pP3/8/5N2/8/3R2K1 w - - 0 1"
+EDGE_EXAMPLES = (("attacks", chess.D1, chess.D5), ("defends", chess.F3, chess.E5), ("xray", chess.D1, chess.D8))
 RULE_EDGE_TEXT = {
     "attacks": "a piece \u2192 an enemy piece it attacks (pins are ignored; attacking the king is check)",
-    "defends": "a piece \u2192 a friendly piece it protects (never a king)",
-    "xray": "a bishop, rook or queen \u2192 the second piece on its line, through one blocker "
-            "(pins, skewers, discovered attacks)",
+    "defends": "a piece \u2192 a friendly piece it protects (a king is never the target)",
+    "xray": "a bishop, rook or queen \u2192 the second piece along one of its lines, behind exactly one blocker; "
+            "either color, but never its own king (pins, skewers, discovered attacks)",
 }
 
 
@@ -1099,15 +1099,16 @@ def draw_edge_types():
         The figure.
 
     Raises:
-        ValueError: If an example edge is not produced by ``graphs.rule_edges``.
+        ValueError: If the example position's rule edges are not exactly the
+            drawn ones (so the board never hides an edge).
     """
     from tactigraph.graphs import rule_edges
 
     board = chess.Board(EDGE_EXAMPLE_FEN)
     built = rule_edges(board)
-    for relation, source, target in EDGE_EXAMPLES:
-        if (source, target) not in built[relation]:
-            raise ValueError(f"{relation} {chess.square_name(source)}->{chess.square_name(target)} is not a built edge")
+    drawn = {relation: [(source, target)] for relation, source, target in EDGE_EXAMPLES}
+    if any(built[relation] != drawn.get(relation, []) for relation in built):
+        raise ValueError(f"the example position's rule edges {built} are not exactly the drawn ones {drawn}")
     height = 9.0  # generous; cropped at the end
     fig, ax = _canvas(height)
     heading = {"ha": "left", "va": "top", "fontsize": FONT_SIZE, "fontweight": "bold", "color": INK}
@@ -1132,7 +1133,7 @@ def draw_edge_types():
         ax.text(left + 0.55, top - 0.12, style["label"], ha="left", va="center", fontsize=LABEL_SIZE,
                 fontweight="bold", color=INK)
         top = _text_below(ax, left, top - 0.3, RULE_EDGE_TEXT[relation], column) - 0.2
-    top = _text_below(ax, left, top, "Feature on each rule edge: the board offset (\u0394file, \u0394rank).", column,
+    top = _text_below(ax, left, top, "Feature on each rule edge: its offset (\u0394file, \u0394rank), target minus source.", column,
                       color=INK_SECONDARY, style="italic")
     y = min(top, y0) - 0.45
 
@@ -1159,13 +1160,15 @@ def draw_edge_types():
     left_bottom = _text_below(ax, 0.12, y, "identity: a piece's copy \u2192 its next copy, and its s\u2080 copy \u2192 "
                               "every later copy (dashed): any two copies are at most two hops apart. "
                               "Feature: the time gap.", 3.3)
-    right_bottom = _text_below(ax, 3.7, y, "move: the moving piece's copy before \u2192 after a move. Features: move "
-                               "type (solution, opponent, alternative, reply), capture, captured value, check, "
-                               "mate, material balance.", 3.2)
+    right_bottom = _text_below(ax, 3.7, y, "move: the moving piece's copy before \u2192 after a move, alongside the identity "
+                               "edge between the same two copies. Features: move type (solution, opponent, "
+                               "alternative, reply), capture, captured value, check, mate, material balance "
+                               "(solver minus opponent, after the move).", 3.2)
     y = min(left_bottom, right_bottom) - 0.25
 
     # Reversed twins and membership edges.
-    note = ("Each edge type also has a reversed twin with its own weights (rev_attacks, \u2026): ten relations. "
+    note = ("Each of the five edge types also has a reversed twin with its own weights (rev_attacks, \u2026; "
+            "offsets negated): ten relations. "
             "Membership edges (piece \u2192 position) serve only the readout.")
     note_top = y
     y = _text_below(ax, 0.3, note_top - 0.12, note, 6.4) - 0.12
