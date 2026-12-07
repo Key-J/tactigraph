@@ -30,6 +30,7 @@ Files written to ``out_dir`` (ids of ``blog/figures.md``):
 * ``08_heterodata``: the printed ``HeteroData`` of the same puzzle (rearranged
   into columns, as a note in the image says);
 * ``09_message_passing``: one layer's update of one piece, then the readout;
+* ``23_edge_types``: every edge type at a glance, with its features (rule edges on a small real position);
 * ``10_equations``: the attention weights and the layer update, numbered and set in Computer Modern (mathtext);
 * ``11_model``: the whole model, with its sizes;
 * ``16_fusion``: Maia-2's move probabilities appended to a move edge.
@@ -1051,6 +1052,134 @@ def write_build_animation(gif_path, png_path, row: dict = EXAMPLE_PUZZLE) -> lis
 
 
 # ---------------------------------------------------------------------------
+# 23: the edge types at a glance
+# ---------------------------------------------------------------------------
+
+# A small position whose rule edges illustrate the three rule relations:
+# (relation, from square, to square) must be edges of graphs.rule_edges.
+EDGE_EXAMPLE_FEN = "3k4/8/3p4/4P3/8/5N2/8/3R2K1 w - - 0 1"
+EDGE_EXAMPLES = (("attacks", chess.D1, chess.D6), ("defends", chess.F3, chess.E5), ("xray", chess.D1, chess.D8))
+RULE_EDGE_TEXT = {
+    "attacks": "a piece \u2192 an enemy piece it attacks (pins are ignored; attacking the king is check)",
+    "defends": "a piece \u2192 a friendly piece it protects (never a king)",
+    "xray": "a bishop, rook or queen \u2192 the second piece on its line, through one blocker "
+            "(pins, skewers, discovered attacks)",
+}
+
+
+def _styled_arrow(ax, start, end, style: dict, rad: float = 0.0, shrink: float = 9.0, width: float = 2.2) -> None:
+    """An edge arrow in one of ``figures.EDGE_STYLES`` or ``figures.MOVE_STYLES`` (inch coordinates)."""
+    ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=15, color=style["color"],
+                                 linestyle=style["linestyle"], linewidth=width, shrinkA=shrink, shrinkB=shrink,
+                                 connectionstyle=f"arc3,rad={rad}", zorder=3))
+
+
+def _text_below(ax, x: float, top: float, text: str, width: float, size: float = LABEL_SIZE, **style) -> float:
+    """Wrap ``text`` to ``width`` inches, draw it with its top at ``top``, and return its measured bottom (inches)."""
+    artist = ax.text(x, top, _wrap(text, width, size), ha="left", va="top", fontsize=size, linespacing=1.25,
+                     **{"color": INK, **style})
+    box = artist.get_window_extent(ax.figure.canvas.get_renderer())
+    return top - box.height / ax.figure.dpi
+
+
+def draw_edge_types():
+    """23: every edge type at a glance, with its features.
+
+    Top: the three rule edges inside one position, drawn on a small real
+    position (``EDGE_EXAMPLE_FEN``); every drawn edge is checked against
+    ``graphs.rule_edges``, so the figure cannot show an edge the builder does
+    not make. Bottom: the temporal edges across positions (identity, with its
+    links to the s_0 copy, and move, for a solution move and a tempting
+    alternative), the features each edge type carries (``EDGE_FEATURES``), and
+    the reversed twins that make ten relations. Text blocks are measured as
+    they are drawn and stacked top to bottom; the figure is then cropped to
+    its content.
+
+    Returns:
+        The figure.
+
+    Raises:
+        ValueError: If an example edge is not produced by ``graphs.rule_edges``.
+    """
+    from tactigraph.graphs import rule_edges
+
+    board = chess.Board(EDGE_EXAMPLE_FEN)
+    built = rule_edges(board)
+    for relation, source, target in EDGE_EXAMPLES:
+        if (source, target) not in built[relation]:
+            raise ValueError(f"{relation} {chess.square_name(source)}->{chess.square_name(target)} is not a built edge")
+    height = 9.0  # generous; cropped at the end
+    fig, ax = _canvas(height)
+    heading = {"ha": "left", "va": "top", "fontsize": FONT_SIZE, "fontweight": "bold", "color": INK}
+    y = height - 0.1
+
+    # Top: rule edges inside one position (board left, definitions right).
+    ax.text(0.12, y, "Inside one position: rule edges", **heading)
+    y -= 0.5
+    square, first_file = 0.3, 3  # files d-g
+    x0, y0 = 0.32 - first_file * square, y - 8 * square
+    figures.draw_board(ax, board, x0, y0, square=square, glyph_size=square * 72 * 0.8, files=(first_file, 6))
+    center = lambda sq: (x0 + (chess.square_file(sq) + 0.5) * square, y0 + (chess.square_rank(sq) + 0.5) * square)  # noqa: E731
+    curve = {"attacks": 0.18, "defends": 0.0, "xray": -0.3}
+    for relation, source, target in EDGE_EXAMPLES:
+        _styled_arrow(ax, center(source), center(target), figures.EDGE_STYLES[relation], rad=curve[relation])
+    left, column = 1.85, 6.9 - 1.85
+    top = y
+    for relation in RULE_RELATIONS:
+        style = figures.EDGE_STYLES[relation]
+        ax.add_line(plt.Line2D([left, left + 0.42], [top - 0.12] * 2, color=style["color"],
+                               linestyle=style["linestyle"], linewidth=2.4, zorder=3))
+        ax.text(left + 0.55, top - 0.12, style["label"], ha="left", va="center", fontsize=LABEL_SIZE,
+                fontweight="bold", color=INK)
+        top = _text_below(ax, left, top - 0.3, RULE_EDGE_TEXT[relation], column) - 0.2
+    top = _text_below(ax, left, top, "Feature on each rule edge: the board offset (\u0394file, \u0394rank).", column,
+                      color=INK_SECONDARY, style="italic")
+    y = min(top, y0) - 0.45
+
+    # Bottom: temporal edges across positions.
+    ax.text(0.12, y, "Across positions: temporal edges", **heading)
+    y -= 0.95
+    columns = [0.45 + 0.85 * k for k in range(4)]
+    for k, x in enumerate(columns):  # identity: next copy, plus links from the s_0 copy
+        _piece_chip(ax, x, y, chess.ROOK, True, radius=0.17)
+        ax.text(x, y - 0.32, "s" + chr(0x2080 + k), ha="center", va="top", fontsize=LABEL_SIZE, color=INK_SECONDARY)
+    for a, b in zip(columns, columns[1:]):
+        _styled_arrow(ax, (a, y), (b, y), figures.EDGE_STYLES["identity"], shrink=13)
+    for b in columns[2:]:
+        _styled_arrow(ax, (columns[0], y), (b, y), figures.EDGE_STYLES["hub"], rad=-0.45, shrink=13, width=1.8)
+    start, solution, branch = (3.95, y), (5.05, y + 0.38), (5.05, y - 0.38)  # move: solution and alternative
+    for chip in (start, solution, branch):
+        _piece_chip(ax, *chip, chess.KNIGHT, True, radius=0.17)
+    _styled_arrow(ax, start, solution, figures.MOVE_STYLES["solution"], shrink=13)
+    _styled_arrow(ax, start, branch, figures.MOVE_STYLES["alternative"], shrink=13)
+    ax.text(start[0], start[1] - 0.32, "s\u2080", ha="center", va="top", fontsize=LABEL_SIZE, color=INK_SECONDARY)
+    ax.text(solution[0] + 0.27, solution[1], "solution (s\u2081)", ha="left", va="center", fontsize=LABEL_SIZE, color=INK)
+    ax.text(branch[0] + 0.27, branch[1], "alternative (G2)", ha="left", va="center", fontsize=LABEL_SIZE, color=INK)
+    y -= 0.75
+    left_bottom = _text_below(ax, 0.12, y, "identity: a piece's copy \u2192 its next copy, and its s\u2080 copy \u2192 "
+                              "every later copy (dashed): any two copies are at most two hops apart. "
+                              "Feature: the time gap.", 3.3)
+    right_bottom = _text_below(ax, 3.7, y, "move: the moving piece's copy before \u2192 after a move. Features: move "
+                               "type (solution, opponent, alternative, reply), capture, captured value, check, "
+                               "mate, material balance.", 3.2)
+    y = min(left_bottom, right_bottom) - 0.25
+
+    # Reversed twins and membership edges.
+    note = ("Each edge type also has a reversed twin with its own weights (rev_attacks, \u2026): ten relations. "
+            "Membership edges (piece \u2192 position) serve only the readout.")
+    note_top = y
+    y = _text_below(ax, 0.3, note_top - 0.12, note, 6.4) - 0.12
+    ax.add_patch(FancyBboxPatch((0.12, y), 6.76, note_top - y, boxstyle="round,pad=0,rounding_size=0.08",
+                                facecolor=DATA_FILL, edgecolor=BOX_EDGE, linewidth=1.0, zorder=0))
+
+    # Crop to the content (1 inch per data unit is kept).
+    bottom = y - 0.08
+    fig.set_figheight(height - bottom)
+    ax.set_ylim(bottom, height)
+    return fig
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -1064,6 +1193,7 @@ DRAWN_FIGURES = {
     "10_equations.png": draw_equations,
     "11_model.png": draw_model,
     "16_fusion.png": draw_fusion,
+    "23_edge_types.png": draw_edge_types,
 }
 
 
