@@ -26,6 +26,12 @@ Files written to ``out_dir`` (ids of ``blog/figures.md``):
 * ``06_build``: a GIF of the G1 graph built position by position, plus a PNG of
   its last frame (the same picture as ``05_over_time``: a static fallback
   where the GIF cannot be shown, not a figure of its own);
+* ``24_message_passing``: a GIF of how far information travels through the
+  layers: in the same rows-pieces / columns-positions layout, frame k marks
+  the piece copies that can influence the mating knight's vector after k
+  layers (a directed path of at most k edges over all ten relations,
+  computed by ``message_reach`` and checked a second way), up to the
+  reported model's number of layers; plus its last frame as a PNG;
 * ``07_describe_output``: the start of ``run.py --describe`` on ``DESCRIBE_PUZZLE``;
 * ``08_heterodata``: the printed ``HeteroData`` of the same puzzle (rearranged
   into columns, as a note in the image says);
@@ -40,7 +46,7 @@ wide (Medium shows them at half that), white background, no figure titles
 (the blog caption is the title; a figure in two parts, such as 09, has a
 heading per part), and no text smaller than ``MIN_TEXT_PX`` pixels;
 ``save_blog_png`` and ``write_build_animation`` check both and raise
-otherwise. Text is drawn in the ink colors only.
+otherwise (``write_reach_animation`` too). Text is drawn in the ink colors only.
 
 Typical use (``run.py --figures`` is the entry point that runs it)::
 
@@ -56,6 +62,7 @@ from pathlib import Path
 
 import chess
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")  # files only; no display needed
 import matplotlib.pyplot as plt  # noqa: E402  (after choosing the backend)
@@ -79,6 +86,7 @@ from tactigraph.graphs import (  # noqa: E402
     check_graph,
     decode_nodes,
     describe_graph,
+    graph_positions,
     puzzle_to_graph,
     solver_view_line,
 )
@@ -256,12 +264,15 @@ def _arrow(ax, start: tuple, end: tuple, color: str = INK_SECONDARY, width: floa
 
 
 def _piece_chip(ax, x: float, y: float, piece_type: int, is_solver: bool, radius: float = 0.15,
-                size: float = LABEL_SIZE) -> None:
-    """A piece node as in ``tactigraph.figures``: white disc for the solver, black for the opponent."""
+                size: float = LABEL_SIZE, alpha: float = 1.0) -> None:
+    """A piece node as in ``tactigraph.figures``: white disc for the solver, black for the opponent.
+
+    ``alpha`` below 1 draws the chip faded (a node that is present but not the point of the figure).
+    """
     face, text = ("white", INK) if is_solver else (INK, "white")
-    ax.add_patch(Circle((x, y), radius, facecolor=face, edgecolor=INK, linewidth=1.0, zorder=4))
+    ax.add_patch(Circle((x, y), radius, facecolor=face, edgecolor=INK, linewidth=1.0, alpha=alpha, zorder=4))
     ax.text(x, y, chess.piece_symbol(piece_type).upper(), ha="center", va="center", fontsize=size,
-            fontweight="bold", color=text, zorder=5)
+            fontweight="bold", color=text, alpha=alpha, zorder=5)
 
 
 def smallest_text_pixels(fig, dpi: float) -> tuple:
@@ -1052,6 +1063,297 @@ def write_build_animation(gif_path, png_path, row: dict = EXAMPLE_PUZZLE) -> lis
 
 
 # ---------------------------------------------------------------------------
+# 24: how far information travels through the layers
+# ---------------------------------------------------------------------------
+
+# The piece copy whose receptive field 24 shows: the mating knight after
+# 2.Nf7# (time step 3, the last position of the example's G1 graph).
+REACH_PIECE = {"time_step": 3, "square": chess.F7}
+# Halo colors by hop distance, darker = closer: four steps of the one-hue blue
+# ramp of the report figures (``evaluate._BLUES``), 0 = the focus copy itself.
+HOP_COLORS = ("#0d366b", "#256abf", "#6da7ec", "#cde2fb")
+HOP_EDGE_COLOR = "#3987e5"  # the newest hop's messages, drawn lightly
+FADED_ALPHA = 0.28  # piece copies the focus cannot hear from yet
+REACH_FRAME_MS = 2_000  # each layer stays long enough to read its sentence
+REACH_LAST_FRAME_MS = 4_500
+
+
+def reported_num_layers() -> int:
+    """Number of message-passing layers of the reported GNN (``TUNED_SETTINGS_PATH``)."""
+    return int(json.loads(TUNED_SETTINGS_PATH.read_text())["num_layers"])
+
+
+def message_edges(data) -> set:
+    """Every directed piece -> piece edge of a graph, over all ten relations of ``EDGE_TYPES``.
+
+    Each relation sends messages from an edge's source to its target, and the
+    model uses all ten (the five ``rev_`` relations make every edge two-way),
+    so this union is the graph that information spreads over. Membership
+    edges (piece -> position) are left out: they only serve the readout.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+
+    Returns:
+        A set of ``(source, target)`` piece-node index pairs.
+    """
+    edges = set()
+    for edge_type in EDGE_TYPES:
+        source, target = data[edge_type].edge_index
+        edges.update(zip(source.tolist(), target.tolist()))
+    return edges
+
+
+def _hops_by_search(edges: set, focus: int, max_hops: int) -> dict:
+    """Hop distance to ``focus`` of every node within ``max_hops``, by breadth-first search backwards along edges."""
+    sources_into = {}
+    for source, target in edges:
+        sources_into.setdefault(target, []).append(source)
+    distance, frontier = {focus: 0}, [focus]
+    for hop in range(1, max_hops + 1):
+        frontier = [u for v in frontier for u in sources_into.get(v, []) if u not in distance]
+        for u in frontier:
+            distance.setdefault(u, hop)
+        frontier = list(dict.fromkeys(frontier))
+    return distance
+
+
+def _hops_by_matrix_powers(edges: set, num_nodes: int, focus: int, max_hops: int) -> dict:
+    """The same distances from boolean matrix powers: ``u`` is within k hops iff ``(I + A)^k[u, focus]``."""
+    adjacency = np.zeros((num_nodes, num_nodes), dtype=bool)  # adjacency[u, v]: an edge u -> v
+    if edges:
+        source, target = zip(*edges)
+        adjacency[list(source), list(target)] = True
+    step = adjacency | np.eye(num_nodes, dtype=bool)
+    power = np.eye(num_nodes, dtype=bool)
+    distance = {focus: 0}
+    for hop in range(1, max_hops + 1):
+        power = (power.astype(np.int64) @ step.astype(np.int64)) > 0
+        for u in np.flatnonzero(power[:, focus]).tolist():
+            distance.setdefault(u, hop)
+    return distance
+
+
+def message_reach(data, focus: int, max_hops: int) -> dict:
+    """Which piece copies can influence one copy's embedding after each number of layers.
+
+    After k layers the focus copy's vector can depend on exactly the copies
+    ``u`` with a directed path ``u -> ... -> focus`` of at most k edges in
+    ``message_edges(data)``. The distances are computed twice, by a
+    breadth-first search over edge lists and by powers of the boolean
+    adjacency matrix, and must agree.
+
+    Args:
+        data: A graph from ``puzzle_to_graph``.
+        focus: Index of the piece node whose embedding is followed.
+        max_hops: Largest number of layers to consider.
+
+    Returns:
+        ``node index -> hop distance`` (0 for ``focus``) for every node within
+        ``max_hops`` hops; nodes farther away are absent.
+
+    Raises:
+        ValueError: If the two computations disagree.
+    """
+    edges = message_edges(data)
+    by_search = _hops_by_search(edges, focus, max_hops)
+    by_powers = _hops_by_matrix_powers(edges, data[PIECE].num_nodes, focus, max_hops)
+    if by_search != by_powers:
+        raise ValueError(f"k-hop sets disagree: search {sorted(by_search.items())}, powers {sorted(by_powers.items())}")
+    return by_search
+
+
+def _timeline_rows(data, nodes: list) -> list:
+    """Row of each piece node in ``figures.plot_piece_timeline``'s layout (one row per physical piece).
+
+    The same order as that figure: the solver's pieces first, then the
+    opponent's; by value (king first), then by the square of the first copy.
+    """
+    groups = figures._piece_groups(data, len(nodes))
+    first_copy = {}
+    for i, node in enumerate(nodes):
+        if groups[i] not in first_copy or node[0] < nodes[first_copy[groups[i]]][0]:
+            first_copy[groups[i]] = i
+    value_order = {chess.KING: 0, chess.QUEEN: 1, chess.ROOK: 2, chess.BISHOP: 3, chess.KNIGHT: 4, chess.PAWN: 5}
+    ordered = sorted(first_copy, key=lambda g: (not nodes[first_copy[g]][3], value_order[nodes[first_copy[g]][2]],
+                                                nodes[first_copy[g]][1]))
+    row_of = {group: r for r, group in enumerate(ordered)}
+    return [row_of[group] for group in groups]
+
+
+def _reach_sentence(hops: int, count: int, total: int, focus_name: str) -> str:
+    """The line above a frame of 24, with the real counts."""
+    if hops == 0:
+        return f"Before the first layer: the {focus_name} depends only on itself"
+    return f"After {hops} layer{'s' if hops > 1 else ''}: {count} of {total} piece copies can reach the {focus_name}"
+
+
+def draw_message_reach(row: dict = EXAMPLE_PUZZLE, piece: dict = REACH_PIECE, max_hops: int | None = None) -> list:
+    """24: how far information travels to one piece copy, one frame per number of layers.
+
+    The example's real G1 graph in ``plot_piece_timeline``'s layout (rows =
+    pieces, columns = positions). Every piece copy is drawn faded; in frame k
+    the copies within k hops of the focus copy (``message_reach``) are drawn
+    in full with a halo colored by hop distance, and the edges that carried
+    the newest hop's messages (from a copy at distance k to one at k - 1, any
+    relation) are drawn lightly. Move arrows and their moves stay in the
+    background for orientation.
+
+    Args:
+        row: A puzzle row.
+        piece: ``time_step`` and ``square`` (solver view) of the focus copy.
+        max_hops: Number of layers to show; ``None`` = the reported model's
+            (``reported_num_layers``).
+
+    Returns:
+        ``(figures, counts)``: one figure per k = 0 ... ``max_hops`` (all the
+        same size, ``BLOG_WIDTH_INCHES`` wide) and the number of piece copies
+        within k hops, per k.
+    """
+    max_hops = reported_num_layers() if max_hops is None else max_hops
+    data = puzzle_to_graph(row, "g1")
+    nodes = decode_nodes(data)
+    focus = next(i for i, node in enumerate(nodes)
+                 if node[0] == piece["time_step"] + 1 and node[1] == piece["square"])
+    distance = message_reach(data, focus, max_hops)
+    edges = message_edges(data)
+    rows = _timeline_rows(data, nodes)
+    num_rows, num_positions = max(rows) + 1, max(node[0] for node in nodes) + 1
+    positions = graph_positions(row, "g1")
+    focus_name = {chess.KNIGHT: "knight", chess.BISHOP: "bishop", chess.ROOK: "rook", chess.QUEEN: "queen",
+                  chess.KING: "king", chess.PAWN: "pawn"}[nodes[focus][2]]
+    focus_label = (f"{chess.piece_symbol(nodes[focus][2]).upper()}{chess.square_name(nodes[focus][1])} "
+                   f"in $s_{{{piece['time_step']}}}$")
+
+    column_gap, row_gap, radius, halo = 1.3, 0.58, 0.15, 0.22
+    legend_height, top_height = 1.3, 1.05  # inches below and above the rows
+    height = legend_height + num_rows * row_gap + top_height
+    x_of = lambda q: 0.85 + q * column_gap  # noqa: E731
+    y_of = lambda r: legend_height + (num_rows - r - 0.5) * row_gap  # noqa: E731
+    center = lambda i: (x_of(nodes[i][0]), y_of(rows[i]))  # noqa: E731
+    shrink = halo * 72 + 1  # points: arrows stop at the halo
+
+    counts, frames = [], []
+    for hops in range(max_hops + 1):
+        reached = {i: d for i, d in distance.items() if d <= hops}
+        counts.append(len(reached))
+        fig, ax = _canvas(height)
+        ax.text(0.12, height - 0.3, _reach_sentence(hops, len(reached), len(nodes), focus_name), ha="left",
+                va="center", fontsize=FONT_SIZE, color=INK)
+        for q in range(num_positions):  # position columns, shaded as in 05
+            ax.add_patch(Rectangle((x_of(q) - 0.3, legend_height + 0.02), 0.6, num_rows * row_gap - 0.04,
+                                   facecolor="#f0ede6", edgecolor="none", zorder=0))
+            ax.text(x_of(q), height - 0.78, figures._position_label(q - 1), ha="center", va="center",
+                    fontsize=FONT_SIZE, color=INK)
+
+        # Background: next-copy identity lines and the moves, as in 05 (faded).
+        for s, t in edges:
+            if rows[s] == rows[t] and nodes[t][0] == nodes[s][0] + 1:
+                ax.plot(*zip(center(s), center(t)), color=EDGE_STYLES["identity"]["color"], linewidth=1.0,
+                        alpha=0.5, zorder=1)
+        source, target = data[(PIECE, "move", PIECE)].edge_index
+        for s, t in zip(source.tolist(), target.tolist()):
+            ax.add_patch(FancyArrowPatch(center(s), center(t), arrowstyle="-|>", mutation_scale=12, shrinkA=shrink,
+                                         shrinkB=shrink, connectionstyle="arc3,rad=0.25", color=INK, linewidth=1.6,
+                                         alpha=0.35, zorder=1))
+            (x0, y0), (x1, y1) = center(s), center(t)
+            san = figures._move_san(positions["boards"][nodes[s][0]], positions["moves"][nodes[s][0] + 1])
+            # under the arrow, in the gap between the columns and above the next row's square labels
+            ax.text((x0 + x1) / 2 + 0.1, min(y0, y1) - 0.28, san, ha="center", va="center", fontsize=SMALL_SIZE,
+                    color=INK_SECONDARY, zorder=6, bbox=dict(boxstyle="round,pad=0.08", facecolor=SURFACE,
+                                                             edgecolor="none", alpha=0.85))
+
+        # The newest hop's messages: u (distance k) -> v (distance k - 1), any relation.
+        for s, t in sorted(edges):
+            if hops and distance.get(s) == hops and distance.get(t) == hops - 1:
+                (x0, y0), (x1, y1) = center(s), center(t)
+                if rows[s] == rows[t]:  # temporal: along the row, bowing down when it skips positions
+                    rad = 0.0 if abs(nodes[t][0] - nodes[s][0]) == 1 else 0.14 * (1 if x1 > x0 else -1)
+                else:  # rule edge within a position: bow to the left, about as far for any length
+                    rad = min(0.4, 0.42 / abs(y1 - y0)) * (1 if y1 < y0 else -1)
+                ax.add_patch(FancyArrowPatch((x0, y0), (x1, y1), arrowstyle="-|>", mutation_scale=13,
+                                             shrinkA=shrink, shrinkB=shrink, connectionstyle=f"arc3,rad={rad}",
+                                             color=HOP_EDGE_COLOR, linewidth=1.5, alpha=0.8, zorder=2))
+
+        # Piece copies: faded, or in full with a halo colored by hop distance.
+        for i, node in enumerate(nodes):
+            x, y = center(i)
+            alpha = 1.0 if i in reached else FADED_ALPHA
+            if i in reached:
+                ax.add_patch(Circle((x, y), halo, facecolor=HOP_COLORS[reached[i]], edgecolor="none", zorder=3))
+            else:  # an opaque backing, so lines behind a faded chip do not show through it
+                ax.add_patch(Circle((x, y), radius, facecolor=SURFACE, edgecolor="none", zorder=3))
+            _piece_chip(ax, x, y, node[2], node[3], radius=radius, size=SMALL_SIZE, alpha=alpha)
+            ax.text(x + 0.24, y + 0.06, chess.square_name(node[1]), ha="left", va="bottom", fontsize=SMALL_SIZE,
+                    color=INK_SECONDARY, alpha=alpha, zorder=5)
+
+        # Legend: halo colors by hop distance, then the message arrows.
+        legend_y = legend_height - 0.42
+        entries = [f"the {focus_name}, {focus_label}"] + [f"{k} hop{'s' if k > 1 else ''}"
+                                                        for k in range(1, max_hops + 1)]
+        x, renderer = 0.3, fig.canvas.get_renderer()
+        for k, label in enumerate(entries):
+            ax.add_patch(Circle((x, legend_y), halo, facecolor=HOP_COLORS[k], edgecolor="none", zorder=3))
+            artist = ax.text(x + 0.32, legend_y, label, ha="left", va="center", fontsize=SMALL_SIZE, color=INK)
+            x += 0.32 + artist.get_window_extent(renderer).width / fig.dpi + 0.55  # measured, then a gap
+        ax.add_patch(FancyArrowPatch((0.08, legend_y - 0.5), (0.52, legend_y - 0.5), arrowstyle="-|>",
+                                     mutation_scale=13, color=HOP_EDGE_COLOR, linewidth=1.5, alpha=0.8, shrinkA=0,
+                                     shrinkB=0))
+        ax.text(0.62, legend_y - 0.5, "the newest hop's messages (any of the ten relations)", ha="left",
+                va="center", fontsize=SMALL_SIZE, color=INK)
+        frames.append(fig)
+    return frames, counts
+
+
+def write_reach_animation(gif_path, png_path, row: dict = EXAMPLE_PUZZLE) -> list:
+    """24: ``draw_message_reach`` as a GIF (k = 0 ... layers, the last held longer) and its last frame as a PNG.
+
+    Frames are checked like ``save_blog_png`` (width, text size) and the GIF
+    is written like ``write_build_animation`` (a 64-color palette per frame).
+
+    Args:
+        gif_path: Where to write the GIF (``GIF_WIDTH_PX`` wide, at most ``GIF_MAX_BYTES``).
+        png_path: Where to write the last frame as a blog PNG.
+        row: A puzzle row.
+
+    Returns:
+        The two paths.
+
+    Raises:
+        ValueError: If a frame has text smaller than ``MIN_TEXT_PX`` or text
+            running off the canvas, or the GIF is larger than ``GIF_MAX_BYTES``.
+    """
+    figs, _ = draw_message_reach(row)
+    frames = []
+    for k, fig in enumerate(figs):
+        renderer = fig.canvas.get_renderer()
+        for text in fig.findobj(Text):
+            box = text.get_window_extent(renderer)
+            if text.get_text().strip() and (box.x0 < 0 or box.x1 > fig.bbox.width):
+                plt.close(fig)
+                raise ValueError(f"{Path(gif_path).name}, frame {k}: text {text.get_text()!r} runs off the canvas")
+        if k == len(figs) - 1:
+            save_blog_png(fig, png_path)  # checks the width and the text size
+        pixels, text = smallest_text_pixels(fig, BLOG_DPI)
+        if pixels < MIN_TEXT_PX:
+            plt.close(fig)
+            raise ValueError(f"{Path(gif_path).name}, frame {k}: text {text!r} would be {pixels:.1f} px tall "
+                             f"(minimum {MIN_TEXT_PX})")
+        buffer = io.BytesIO()
+        fig.savefig(buffer, format="png", dpi=BLOG_DPI, facecolor=SURFACE)
+        plt.close(fig)
+        frames.append(Image.open(buffer).convert("RGB"))
+    durations = [REACH_FRAME_MS] * (len(frames) - 1) + [REACH_LAST_FRAME_MS]
+    palette_frames = [frame.quantize(colors=64, method=Image.Quantize.MEDIANCUT) for frame in frames]
+    palette_frames[0].save(gif_path, save_all=True, append_images=palette_frames[1:], duration=durations, loop=0,
+                           optimize=True)
+    size = Path(gif_path).stat().st_size
+    if size > GIF_MAX_BYTES:
+        raise ValueError(f"{gif_path} is {size:,} bytes (limit {GIF_MAX_BYTES:,})")
+    return [Path(gif_path), Path(png_path)]
+
+
+# ---------------------------------------------------------------------------
 # 23: the edge types at a glance
 # ---------------------------------------------------------------------------
 
@@ -1222,4 +1524,5 @@ def make_blog_diagrams(out_dir) -> list[Path]:
             paths.append(save_blog_png(fig, out_dir / name, tight=True))
             plt.close(fig)
         paths += write_build_animation(out_dir / "06_build.gif", out_dir / "06_build.png")
+        paths += write_reach_animation(out_dir / "24_message_passing.gif", out_dir / "24_message_passing.png")
     return sorted(paths, key=lambda path: path.name)
