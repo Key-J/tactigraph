@@ -70,7 +70,7 @@ def test_training_loop_reduces_the_loss_and_keeps_the_best_epoch(tmp_path):
 
 
 def test_default_model_is_unchanged_by_the_variant_options():
-    """The proposal's model keeps its exact size: 2,201,601 parameters at width 128, 4 layers."""
+    """The default model keeps its exact size: 2,201,601 parameters at width 128, 4 layers."""
     assert count_parameters(TactiGraphGNN(hidden=128, num_layers=4, heads=4)) == 2_201_601
 
 

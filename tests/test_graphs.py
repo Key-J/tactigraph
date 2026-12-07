@@ -3,8 +3,9 @@
 A wrong edge rule would silently corrupt every experiment, so the builder is
 checked several independent ways:
 
-* the proposal's Fig. 1 puzzle, with every edge of every position written out
-  by hand below;
+* the example puzzle (a smothered mate, the blog's first figure; called
+  "Fig. 1" in these tests), with every edge of every position written out by
+  hand below;
 * small constructed puzzles for castling, en passant and promotion;
 * mirror invariance: a puzzle and its color-mirrored twin give identical
   tensors;
@@ -42,9 +43,9 @@ from tactigraph.graphs import (
     puzzle_to_graph,
 )
 
-# Fig. 1 of the proposal, completed into a legal puzzle: Black, in double
-# check from Qe6 and Nh6 (after White's Nf7-h6), plays the setup move
-# ...Kh8; then the smothered mate Qg8+ Rxg8 Nf7#.
+# The example puzzle ("Fig. 1" in these tests; the blog's first figure):
+# Black, in double check from Qe6 and Nh6 (after White's Nf7-h6), plays the
+# setup move ...Kh8; then the smothered mate Qg8+ Rxg8 Nf7#.
 FIG1 = {
     "PuzzleId": "fig1",
     "FEN": "5rk1/6pp/4Q2N/8/8/8/6PP/6K1 b - - 0 1",

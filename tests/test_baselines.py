@@ -34,7 +34,7 @@ def test_fig1_hand_crafted_features():
     # White Q + N + 2 pawns = 14 against Black R + 2 pawns = 7; after the line: N + 2P = 5 against 7.
     assert (f["material_solver"], f["material_opponent"], f["final_balance"]) == (14, 7, -2)
     assert f["pieces"] == 9
-    # At s_0 White has exactly two checks, Qg8+ and Nf7+ (Fig. 1's caption), and
+    # At s_0 White has exactly two checks, Qg8+ and Nf7+, and
     # no captures; Black (as if to move) has one, ...Rf1+.
     assert f["s0_checking"] == 2 and f["s0_captures"] == 0 and f["s0_opp_checking"] == 1
     board = chess.Board(FIG1["FEN"])

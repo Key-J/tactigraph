@@ -34,10 +34,10 @@ Error analysis (``run.py --analyze``): ``breakdown_table`` compares the
 models' RMSE across groups of puzzles (rating band, solution length, the
 solver's color, Lichess themes), averaging each model's seeds, and
 ``plot_band_rmse`` and ``plot_predicted_vs_true`` draw the figures. The
-report's figures are drawn at their printed size as PDFs:
-``plot_results_overview`` (learning curve and RMSE by rating band) and
-``plot_model_comparison`` (two models' RMSE by theme and their per-puzzle
-errors).
+paper-size "report" figures (see ``REPORT_WIDTH``) are drawn at their printed
+size as PDFs: ``plot_results_overview`` (learning curve and RMSE by rating
+band) and ``plot_model_comparison`` (two models' RMSE by theme and their
+per-puzzle errors).
 """
 
 import os
@@ -583,10 +583,13 @@ def plot_predicted_vs_true(puzzles: pd.DataFrame, prediction_paths: dict, path=N
 
 
 # ---------------------------------------------------------------------------
-# Report figures (``run.py --analyze``): drawn at the printed width of the
-# report (the NeurIPS text width) with small type, saved as vector PDFs. A
-# model keeps one color in every figure: the i-th entry of ``models`` gets
-# ``SERIES_COLORS[i]`` and ``_MARKERS[i]``; text stays in the ink colors.
+# Report figures (``run.py --analyze``): "report" figures are sized for a
+# paper-style write-up that is not part of this repository; the blog's
+# figures are in ``results/figures/blog/``. They are drawn at the printed
+# width of that write-up (the NeurIPS text width) with small type, saved as
+# vector PDFs. A model keeps one color in every figure: the i-th entry of
+# ``models`` gets ``SERIES_COLORS[i]`` and ``_MARKERS[i]``; text stays in the
+# ink colors.
 
 REPORT_WIDTH = 5.5  # inches
 _FAINT, _AXIS = "#898781", "#c3c2b7"

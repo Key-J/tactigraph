@@ -497,8 +497,9 @@ def plot_rating_histograms(
 
     (a) All puzzles against the ones the filters keep, as counts. (b) The
     kept older puzzles against the kept new ones (the primary test set), as
-    shares of each set, since the sets differ in size. Drawn at the report's
-    text width (5.5 inches), so it prints at its natural size.
+    shares of each set, since the sets differ in size. Drawn at paper size
+    (5.5 inches wide, like ``evaluate.REPORT_WIDTH``), so it prints at its
+    natural size.
 
     Args:
         table: Puzzle table from ``load_puzzles``.
@@ -530,7 +531,7 @@ def plot_rating_histograms(
     label = f"RD ≤ {max_rd}" + (f", plays ≥ {min_plays}" if min_plays else "")
     style = {"font.family": "DejaVu Sans", "font.size": 7.5, "axes.labelsize": 7.5, "xtick.labelsize": 7,
              "ytick.labelsize": 7, "legend.fontsize": 7, "axes.linewidth": 0.6, "pdf.fonttype": 42}
-    with plt.rc_context(style):  # drawn at the report's text width, so it needs no rescaling
+    with plt.rc_context(style):  # drawn at paper size (5.5 inches wide), so it needs no rescaling
         fig, (left, right) = plt.subplots(1, 2, figsize=(5.5, 1.95), facecolor=surface, layout="constrained")
         everything = np.ones(len(table), dtype=bool)
         left.stairs(count(everything) / 1000, edges, fill=True, color=gray, label=f"all puzzles ({len(table):,})")

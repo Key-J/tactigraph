@@ -1456,7 +1456,7 @@ class PuzzleGraphs(InMemoryDataset):
         PyG's default ``InMemoryDataset.get`` also keeps a copy of every graph
         it has returned. That adds the whole dataset's size again after one
         epoch, and with ``DataLoader`` workers every worker fills its own copy,
-        which ran a 16 GB machine out of memory. Not caching costs nothing
+        which exhausted memory within two epochs. Not caching costs nothing
         noticeable, because cutting a graph out is cheap.
 
         Args:

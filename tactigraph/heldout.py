@@ -14,8 +14,8 @@ the parts that do not need ``run.py``:
 - ``remove_test_graph_cache``: deletes a test split's graph cache after use
   (the full G2 caches of both test sets would not fit on disk at once), and
   refuses to touch any other cache;
-- ``shift_table`` and ``pair_gaps``: the two analyses the report needs beyond
-  the usual metrics (does each model follow the new puzzles' lower ratings,
+- ``shift_table`` and ``pair_gaps``: the two test-set analyses beyond the
+  usual metrics (does each model follow the new puzzles' lower ratings,
   and do the Maia-2-based models keep their advantage on new puzzles);
 - the analyses pre-registered on 2026-12-04 (PROGRESS, tag ``prereg``), before
   any test score existed: ``average_metrics`` (equal-weight averages of two

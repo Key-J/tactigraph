@@ -7,8 +7,8 @@ predicts one rating per puzzle:
    training-set statistics (``feature_statistics``), then each node's
    features are projected to the hidden width.
 2. **Message passing.** ``num_layers`` relational transformer layers
-   (``RelationalTransformerLayer``), each implementing eq. (1) of the
-   proposal::
+   (``RelationalTransformerLayer``), each implementing the layer update,
+   eq. (1)::
 
        h <- LayerNorm(h + ReLU(W0 h + sum_r sum_u alpha^r_vu (V_r h_u + E_r e_uv)))
 
@@ -41,12 +41,12 @@ Typical use::
 ``tactigraph.train.train_model`` trains it; ``run.py --model gnn`` does
 everything end to end.
 
-Architecture variants (``run.py --arch``; the defaults are the proposal's
-model):
+Architecture variants (``run.py --arch``; the defaults give the model
+described above):
 
 * ``relation_aggr``: how the per-relation messages are combined, ``"sum"``
-  (default, the proposal's eq. (1)), ``"mean"`` or ``"max"`` (the milestone
-  report's runs use ``"max"``).
+  (default, eq. (1)), ``"mean"`` or ``"max"`` (the main reported runs, the
+  ``-aggrmax`` ones, use ``"max"``).
 * ``conv``: ``"transformer"`` (default) or ``"gatv2"``, a GATv2 attention per
   relation (edge features in the attention scores only), or
   ``"homogeneous"``: one ``TransformerConv`` over all edges at once, the
@@ -228,15 +228,16 @@ class RelationalTransformerLayer(nn.Module):
     """One message-passing layer: per-relation attention, a shared root weight, residual and LayerNorm.
 
     Implements ``h <- LayerNorm(h + ReLU(W0 h + AGG over relations of
-    TransformerConv_r(h)))``, where AGG is ``relation_aggr``: a sum in the
-    proposal's eq. (1) and the class default, a max in the reported models
-    (the ``-aggrmax`` runs). Each relation's ``TransformerConv`` has
-    ``heads`` attention heads of width ``hidden // heads`` (concatenated back
-    to ``hidden``) and ``root_weight=False``: the self-connection is the one
-    W0 shared by all relations, instead of one per relation. Dropout is
-    applied to the update before the residual sum. Optionally a position-wise
-    feed-forward block follows, as in a standard transformer layer (off by
-    default, to match the proposal's equation).
+    TransformerConv_r(h)))``, where AGG is ``relation_aggr``: a sum in
+    eq. (1) of the module docstring and the class default, a max in the
+    reported models (the ``-aggrmax`` runs). Each relation's
+    ``TransformerConv`` has ``heads`` attention heads of width
+    ``hidden // heads`` (concatenated back to ``hidden``) and
+    ``root_weight=False``: the self-connection is the one W0 shared by all
+    relations, instead of one per relation. Dropout is applied to the update
+    before the residual sum. Optionally a position-wise feed-forward block
+    follows, as in a standard transformer layer (off by default, to match
+    eq. (1)).
 
     Args:
         hidden: Hidden width (must be divisible by ``heads``).
@@ -244,9 +245,9 @@ class RelationalTransformerLayer(nn.Module):
         dropout: Dropout rate on the update (and inside the feed-forward block).
         feed_forward: Add the feed-forward block.
         relation_aggr: How the relations' messages are combined: ``"sum"``
-            (the proposal's eq. (1)), ``"mean"`` or ``"max"`` (the reported
-            models, chosen on validation).
-        conv: ``"transformer"`` (``TransformerConv``, the proposal's eq. (1)),
+            (eq. (1) of the module docstring), ``"mean"`` or ``"max"`` (the
+            reported models, chosen on validation).
+        conv: ``"transformer"`` (``TransformerConv``, eq. (1)),
             ``"gatv2"`` (``GATv2Conv``, an architecture variant) or
             ``"homogeneous"`` (one ``TransformerConv`` over the merged
             relations, see ``merge_relations``; ``relation_aggr`` is unused).

@@ -104,17 +104,18 @@ ARCH_VARIANTS = {
 EMA_DECAY = 0.999
 
 # Models in the band figure of --analyze (val_band_rmse.png), with their legend
-# labels: the milestone runs (relations combined by max, weight averaging).
-# The order sets the colors, the same as in the report figures below.
+# labels: the main reported runs (relations combined by max, weight averaging).
+# The order sets the colors, the same as in the paper-size figures below.
 BAND_FIGURE_MODELS = {
     "g2-aggrmax-ema": "G2",
     "b3-ema": "B3",
     "g1-aggrmax-ema": "G1",
     "b2": "B2",
 }
-# The report's figures (--analyze, results/analysis/report_*.pdf): models in
-# color order with (short, legend) labels, and the pair compared by theme and
-# per puzzle (bars at 100k, circles and the error scatter at 300k).
+# The paper-size "report" figures (--analyze, results/analysis/report_*.pdf;
+# see REPORT_WIDTH in tactigraph.evaluate): models in color order with
+# (short, legend) labels, and the pair compared by theme and per puzzle (bars
+# at 100k, circles and the error scatter at 300k).
 REPORT_FIGURE_MODELS = {
     "g2-aggrmax-ema": ("G2", "G2 (Forcing)"),
     "b3-ema": ("B3", "B3 (fine-tuned)"),
@@ -532,7 +533,7 @@ def prepare_data(workers: int) -> None:
     print(summary.to_string())
     summary.to_csv(RESULTS_DIR / "data_split_sizes.csv")
     figure = plot_rating_histograms(puzzles, RESULTS_DIR / "data_rating_histograms.png")
-    figure.savefig(RESULTS_DIR / "data_rating_histograms.pdf", facecolor="white")  # vector, for the report
+    figure.savefig(RESULTS_DIR / "data_rating_histograms.pdf", facecolor="white")  # vector, paper-size
     print(f"split sizes and rating histograms -> {RESULTS_DIR}")
 
 
@@ -580,7 +581,7 @@ GNN_SETTINGS = {
     "batch_size": 128,
     "max_epochs": 40,
     "patience": 5,
-    # Architecture: the proposal's model (see ARCH_VARIANTS for the variants).
+    # Architecture: the model of eq. (1) in tactigraph.model (see ARCH_VARIANTS for the variants).
     "relation_aggr": "sum",
     "conv": "transformer",
     "jumping_knowledge": False,
@@ -1405,9 +1406,10 @@ def analyze_validation(workers: int) -> None:
     * ``val_band_rmse.png`` (RMSE by rating band for the models in
       ``BAND_FIGURE_MODELS``) and ``val_pred_vs_true.png`` (predicted
       against true rating for B2 and G1, seed 0);
-    * the report's figures, at their printed size: ``report_results.pdf``
-      (learning curve and RMSE by rating band for ``REPORT_FIGURE_MODELS``,
-      from ``metrics_val_summary.csv``, so run ``--evaluate`` first) and
+    * the paper-size figures, at their printed size (``evaluate.REPORT_WIDTH``):
+      ``report_results.pdf`` (learning curve and RMSE by rating band for
+      ``REPORT_FIGURE_MODELS``, from ``metrics_val_summary.csv``, so run
+      ``--evaluate`` first) and
       ``report_g2_vs_b3.pdf`` (``REPORT_PAIR``'s RMSE difference by theme,
       and the per-puzzle errors of ``REPORT_PAIR_MORE_DATA``, which needs
       those two runs' seed-0 prediction files here).
@@ -2348,8 +2350,8 @@ def main(argv=None) -> None:
             tune_b3(args)
             return
         preds = run_b3(args, run_name)
-    else:
-        raise SystemExit(f"Not implemented yet: --model {args.model}")
+    else:  # unreachable: argparse limits --model to MODEL_CHOICES, all handled above
+        raise SystemExit(f"unknown --model {args.model}")
     write_predictions(preds["puzzle_id"], preds["y_pred"], preds_path)
     print(f"predictions -> {preds_path}")
 

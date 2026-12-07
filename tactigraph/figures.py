@@ -3,8 +3,8 @@
 Every figure here is computed from ``puzzle_to_graph`` and ``graph_positions``
 on one example puzzle, never drawn by hand, so a figure cannot drift from the
 code: if the builder changes, rerunning ``uv run python run.py --figures``
-redraws it. The example is the smothered mate of Fig. 1 in the proposal and
-the report (``EXAMPLE_PUZZLE``; the same puzzle the tests check by hand).
+redraws it. The example is a smothered mate, the puzzle of the blog's first
+figure (``EXAMPLE_PUZZLE``; the same puzzle the tests check by hand).
 
 The three figures, written to ``results/figures/`` as PDF (for LaTeX) and
 PNG (for the blog):
@@ -22,15 +22,16 @@ PNG (for the blog):
 Colors follow one validated categorical palette (``EDGE_STYLES``): attacks red
 and solid, defends blue and dashed, x-rays aqua and dotted, so edge types stay
 distinguishable without color (print, color-vision deficiency). Solver pieces
-are white nodes and opponent pieces black ones, as in the report's Fig. 1.
+are white nodes and opponent pieces black ones.
 
 Every plotting function takes optional ``width`` (inches) and ``font_scale``
-arguments. Their defaults draw the report figures; ``tactigraph.blog_diagrams``
-passes larger values to redraw the same figures at blog size (wider, with
-larger type), without changing what they show. A few more optional arguments
-serve the blog only (``plot_rule_edges``: ``files``, ``adjacent_rad``,
-``name_move``; ``plot_position_tree``: ``move_styles``); at their defaults the
-report figures are unchanged.
+arguments. Their defaults draw paper-size figures (``TEXT_WIDTH_INCHES``, for
+a paper-style write-up that is not part of this repository);
+``tactigraph.blog_diagrams`` passes larger values to redraw the same figures
+at blog size (wider, with larger type), without changing what they show. A
+few more optional arguments serve the blog only (``plot_rule_edges``:
+``files``, ``adjacent_rad``, ``name_move``; ``plot_position_tree``:
+``move_styles``); at their defaults the paper-size figures are unchanged.
 
 Typical use::
 
@@ -56,8 +57,9 @@ from tactigraph.graphs import (  # noqa: E402
     puzzle_to_graph,
 )
 
-# Fig. 1 of the proposal: Black's king is in double check (Qe6, Nh6); after the
-# setup move ...Kh8 the solver plays Qg8+ Rxg8 Nf7#, a smothered mate.
+# The example puzzle (the blog's first figure): Black's king is in double check
+# (Qe6, Nh6); after the setup move ...Kh8 the solver plays Qg8+ Rxg8 Nf7#, a
+# smothered mate.
 EXAMPLE_PUZZLE = {
     "PuzzleId": "fig1",
     "FEN": "5rk1/6pp/4Q2N/8/8/8/6PP/6K1 b - - 0 1",
@@ -176,7 +178,7 @@ def plot_position_tree(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TEX
         row: A puzzle row (``PuzzleId``, ``FEN``, ``Moves``).
         path: If given, the figure is saved there (the suffix picks the format).
         width: Figure width in inches; the boards and their piece glyphs grow
-            with it (the default is the report's text width).
+            with it (the default is the paper text width).
         font_scale: Factor on the size of every label (titles, moves, key).
         column_gap: Horizontal gap between boards, in squares; a wider gap
             leaves room for larger move labels (the boards shrink to fit).
@@ -186,7 +188,7 @@ def plot_position_tree(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TEX
     Returns:
         The matplotlib figure.
     """
-    scale = width / TEXT_WIDTH_INCHES  # board size relative to the report figure
+    scale = width / TEXT_WIDTH_INCHES  # board size relative to the paper-size figure
     move_styles = MOVE_STYLES if move_styles is None else move_styles
     positions = graph_positions(row, "g2", branch_policy="forcing")
     boards, parents = positions["boards"], positions["parents"]
@@ -278,7 +280,7 @@ def plot_position_tree(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TEX
 def _curved_edge(ax, start, end, rad, shrink, scale: float = 1.0, **style) -> None:
     """Draw one directed edge as a slightly curved arrow between two node centers.
 
-    ``scale`` multiplies the arrow head and line width (1 for the report figure).
+    ``scale`` multiplies the arrow head and line width (1 for the paper-size figure).
     """
     ax.add_patch(FancyArrowPatch(start, end, arrowstyle="-|>", mutation_scale=7 * scale,
                                  connectionstyle=f"arc3,rad={rad}", shrinkA=shrink, shrinkB=shrink,
@@ -328,7 +330,7 @@ def plot_rule_edges(row: dict = EXAMPLE_PUZZLE, time_step: int = 1, path=None,
     Raises:
         ValueError: If a piece of the position stands outside ``files``.
     """
-    scale = width / TEXT_WIDTH_INCHES  # board size relative to the report figure
+    scale = width / TEXT_WIDTH_INCHES  # board size relative to the paper-size figure
     data = puzzle_to_graph(row, "g1")
     nodes = decode_nodes(data)
     position_index = time_step + 1  # node position 0 is s_-1
@@ -433,7 +435,7 @@ def plot_piece_timeline(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TE
         row: A puzzle row (``PuzzleId``, ``FEN``, ``Moves``).
         path: If given, the figure is saved there.
         width: Figure width in inches; nodes, lines and the labels inside
-            nodes grow with it (the default is the report's text width).
+            nodes grow with it (the default is the paper text width).
         font_scale: Factor on the size of the free labels (squares, moves,
             position titles, legend).
         last_position: If given, only positions 0 ... ``last_position`` (0 is
@@ -446,7 +448,7 @@ def plot_piece_timeline(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TE
     Returns:
         The matplotlib figure.
     """
-    scale = width / TEXT_WIDTH_INCHES  # node size relative to the report figure
+    scale = width / TEXT_WIDTH_INCHES  # node size relative to the paper-size figure
     data = puzzle_to_graph(row, "g1")
     nodes = decode_nodes(data)
     groups = _piece_groups(data, len(nodes))

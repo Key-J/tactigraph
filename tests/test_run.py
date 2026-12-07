@@ -16,7 +16,7 @@ import run  # noqa: E402
 
 
 def test_default_sample_size_keeps_the_existing_run_names():
-    """Without --train-size the names are exactly those of the milestone runs."""
+    """Without --train-size the names are exactly those of the reported 100k runs."""
     assert run.get_run_name(run.parse_args(["--model", "gnn", "--graph", "g1", "--arch", "aggrmax", "--ema"])) == (
         "g1-aggrmax-ema_seed0"
     )

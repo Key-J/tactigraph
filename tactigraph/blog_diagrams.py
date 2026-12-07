@@ -1,6 +1,6 @@
 """Diagrams and code-output images for the blog post, drawn from the code they explain.
 
-The blog (manifest ``blog/figures.md``) needs pictures of the puzzle, the
+This module draws the pictures made for the blog post: the puzzle, the
 pipeline, the graph, the model and two printouts of real code output. Each is
 computed here from the code it shows:
 
@@ -16,7 +16,8 @@ computed here from the code it shows:
   (``DESCRIBE_PUZZLE``). ``describe_text`` mirrors ``run.py``'s
   ``describe_puzzle`` from the same library functions; keep the two in sync.
 
-Files written to ``out_dir`` (ids of ``blog/figures.md``):
+Files written to ``out_dir`` (each name starts with a fixed figure ID; the
+post shows its figures unnumbered and in its own order, and leaves some out):
 
 * ``01_puzzle``: the example puzzle as the solver sees it (no rating);
 * ``02_pipeline``: puzzle -> positions -> one HeteroData -> GNN -> pooling -> rating;
@@ -37,18 +38,18 @@ Files written to ``out_dir`` (ids of ``blog/figures.md``):
   into columns, as a note in the image says);
 * ``09_message_passing``: one layer's update of one piece, then the readout;
 * ``23_edge_types``: every edge type at a glance, with its features (rule edges on a small real position);
-* ``10_equations``: the attention weights and the layer update, numbered and set in Computer Modern (mathtext);
+* ``10_equations``: the attention weights and the layer update, set in Computer Modern (mathtext);
 * ``11_model``: the whole model, with its sizes;
 * ``16_fusion``: Maia-2's move probabilities appended to a move edge.
 
-Format (the blog's figure spec): PNGs and the GIF exactly ``BLOG_WIDTH_PX``
+Format (shared by every blog figure): PNGs and the GIFs exactly ``BLOG_WIDTH_PX``
 wide (Medium shows them at half that), white background, no figure titles
 (the blog caption is the title; a figure in two parts, such as 09, has a
 heading per part), and no text smaller than ``MIN_TEXT_PX`` pixels;
 ``save_blog_png`` and ``write_build_animation`` check both and raise
 otherwise (``write_reach_animation`` too). Text is drawn in the ink colors only.
 
-Typical use (``run.py --figures`` is the entry point that runs it)::
+Typical use (``run.py --blog-figures`` is the entry point that runs it)::
 
     from tactigraph.blog_diagrams import make_blog_diagrams
     paths = make_blog_diagrams("results/figures/blog")
@@ -308,7 +309,7 @@ def save_blog_png(fig, path, tight: bool = False) -> Path:
         path: Where to write the PNG.
         tight: Crop to the drawn content (plus ``PAD_INCHES``) and pick the
             resolution that makes that crop ``BLOG_WIDTH_PX`` wide; used for
-            the redrawn report figures, whose width follows their content.
+            the redrawn paper-size figures, whose width follows their content.
             A pixel of rounding is absorbed by the white margin.
 
     Returns:
@@ -1070,7 +1071,7 @@ def write_build_animation(gif_path, png_path, row: dict = EXAMPLE_PUZZLE) -> lis
 # 2.Nf7# (time step 3, the last position of the example's G1 graph).
 REACH_PIECE = {"time_step": 3, "square": chess.F7}
 # Halo colors by hop distance, darker = closer: four steps of the one-hue blue
-# ramp of the report figures (``evaluate._BLUES``), 0 = the focus copy itself.
+# ramp of the paper-size figures (``evaluate._BLUES``), 0 = the focus copy itself.
 HOP_COLORS = ("#0d366b", "#256abf", "#6da7ec", "#cde2fb")
 HOP_EDGE_COLOR = "#3987e5"  # the newest hop's messages, drawn lightly
 FADED_ALPHA = 0.28  # piece copies the focus cannot hear from yet

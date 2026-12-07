@@ -18,7 +18,8 @@ knowledge from Maia-2, a pretrained model of human chess moves: Maia-2's
 probability of every move becomes a feature of that move's edge.
 
 Team: Yikun Wang, Yuchen Wang, Xinyu Li (Stanford CS224W, Autumn 2026). Blog
-post: submitted separately to the course staff.
+post: *TactiGraph: What Makes a Chess Puzzle Hard?* (Medium; the link will be
+added here once it is published).
 
 **Contents:** [Results](#results) ·
 [Quick start](#quick-start-no-gpu-a-few-minutes) · [Setup](#setup) ·
@@ -287,7 +288,7 @@ Times are for one run unless stated otherwise.
 | 12. Explainability | `--explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2`, then `--explain g2-maiamoves-aggrmax-ema` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | about 30 min, then 15 min |
 | 13. Held-out test sets (once, at the end) | `--predict-test --check-on-val --mmap-graphs --graph-cache-dir DIR` (a dry run on the validation subsample), then `--predict-test --mmap-graphs --graph-cache-dir DIR`, then `--evaluate-test`; to re-score released predictions after the official scoring, `--evaluate-test --out-dir DIR` | `results/analysis/test_step_check.csv` and `test_step_check.json`; `results/preds_test/<split>/<run>.csv` and `manifest.json`; `results/metrics_test.csv`, `metrics_test_summary.csv`, `metrics_test_bands.csv`, `metrics_test_ensembles.csv`; in `results/analysis/`: `test_averages.csv` and `val_averages.csv`, `test_indist_by_themes.csv`, `test_new_by_themes.csv`, `test_*_by_solution_plies.csv`, `test_shift.csv`, `test_pairs.csv`, `test_pairs_by_stratum.csv`, `test_pairs_adjusted.csv` (the analyses pre-registered in `PROGRESS.md`, 2026-12-04) | the G2 cache of the new puzzles needs about 27 GB of free disk |
 | 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | `uv run python experiments/b2_maia_moves.py`; `uv run python experiments/bias_check.py` (see `experiments/README.md`) | `results/experiments/*.csv` | a few minutes each on a GPU |
-| 15. Blog figures | `--blog-figures` (after steps 10, 13 and 14, whose tables the charts read) | `results/figures/blog/*.png` and `06_build.gif`, 1,400 px wide | a few minutes on a CPU |
+| 15. Blog figures | `--blog-figures` (after steps 10, 13 and 14, whose tables the charts read) | `results/figures/blog/*.png` and the GIFs `06_build.gif` and `24_message_passing.gif`, 1,400 px wide | a few minutes on a CPU |
 
 **Notes on the steps.**
 
@@ -347,25 +348,38 @@ Times are for one run unless stated otherwise.
 
 Prediction files, logs and checkpoints are not committed (they are large and
 `.gitignore` excludes them); the metric tables and figures in `results/` are.
-The GitHub Release `submission` (visible to repository collaborators) holds
-them as four archives, which unzip into place from the repository root:
+The GitHub Release
+[`submission`](https://github.com/Key-J/tactigraph/releases/tag/submission)
+holds them as four archives, which unzip into place from the repository root:
 
 - `test_predictions.zip`: `results/preds_test/` (the 33 test runs on both test
   sets, and `manifest.json` with the code commit and checkpoint fingerprints);
 - `validation_predictions.zip`: `results/preds/` (89 of the 95 validation
-  runs; the six runs of H1 and B3 from scratch were scored on another machine,
-  and their recorded rows stay in the tables);
+  runs; the prediction files of the six weight-averaged runs of H1 and B3
+  from scratch, `g1-norule-aggrmax-ema` and `b3-scratch-ema` seeds 0–2,
+  stayed on the machine that made them and are not in the release; their
+  rows in the committed tables stand as recorded);
 - `test_checkpoints.zip`: `checkpoints/` for the 26 trained runs of the test
   step, so `--predict-test` can be rerun without training;
 - `training_logs.zip`: `results/logs/`, one row per epoch;
 
-plus `SHA256SUMS`. Download them in the browser (the repository page →
-Releases → `submission` → Assets), or with the GitHub CLI:
+plus `SHA256SUMS`. The downloads are public and need no GitHub account. From
+the repository root:
 
 ```bash
-gh auth login
-gh release download submission
+release=https://github.com/Key-J/tactigraph/releases/download/submission
+for name in SHA256SUMS test_predictions.zip validation_predictions.zip test_checkpoints.zip training_logs.zip; do
+  curl -fLO "$release/$name"
+done
 sha256sum -c SHA256SUMS
+```
+
+You can also download them from the release page in a browser, or with the
+GitHub CLI, which needs a GitHub login (then check them with
+`sha256sum -c SHA256SUMS` as above):
+
+```bash
+gh release download submission --repo Key-J/tactigraph
 ```
 
 **Re-score without a GPU:**
@@ -401,7 +415,11 @@ functions, classes and constants, and `run.py` runs them.
 | `tactigraph/evaluate.py` | The prediction CSV format and every metric, computed from prediction files only: RMSE, MAE, Spearman, bias, rating bands, seed summaries and ensembles, breakdowns and result figures. |
 | `tactigraph/heldout.py` | Helpers for the test step: checkpoint fingerprints, the reproduction check, test-cache cleanup, and the distribution-shift and model-pair tables. |
 | `tactigraph/figures.py` | The graph-construction figures, drawn from the builder's output for the example puzzle. |
+| `tactigraph/blog_figures.py` | The blog's result charts (`run.py --blog-figures`), drawn from the result tables in `results/`, so no number is typed in by hand. |
+| `tactigraph/blog_diagrams.py` | The blog's diagrams (`run.py --blog-figures`), drawn from the code they show: the example puzzle, the pipeline, the graph, the model, two printouts of real code output, and the GIFs of the graph being built and of how far messages travel through the layers. |
+| `tactigraph/demo.py` | The CPU smoke test behind `run.py --demo`: B1 and a small G1 model on the 1,300 puzzles in `demo/puzzles.csv`, with the project's own graph builder, training loop and metrics. |
 | `run.py` | The command line: data, graph caches, every model run, searches, evaluation, analysis, explainability, figures and the test step. |
+| `experiments/` | Two diagnostic scripts behind statements in the blog post, run on their own with `uv run python experiments/<script>.py` (see `experiments/README.md`). |
 
 ## Design and tests
 
@@ -426,7 +444,7 @@ Three interfaces keep the parts independent and every method comparable:
 
 | File | What it checks |
 |---|---|
-| `tests/test_graphs.py` | The graph builder: every edge of every position of the example puzzle (Fig. 1) derived by hand; castling, en passant and promotion; mirror invariance; G0 as the start of G1; G2 branch policies; on real puzzles, `check_graph` and an independent re-implementation of the rule edges from board geometry. |
+| `tests/test_graphs.py` | The graph builder: every edge of every position of the example puzzle (the smothered mate drawn in the figures) derived by hand; castling, en passant and promotion; mirror invariance; G0 as the start of G1; G2 branch policies; on real puzzles, `check_graph` and an independent re-implementation of the rule edges from board geometry. |
 | `tests/test_model.py` | The GNN, pooling and training loop on random graphs (CPU, seconds). |
 | `tests/test_baselines.py` | B1 and B2's hand-crafted features against values worked out by hand. |
 | `tests/test_maia.py` | B3's inputs equal the `maia2` package's own preprocessing; reference move probabilities; batching does not change predictions. |
@@ -434,7 +452,10 @@ Three interfaces keep the parts independent and every method comparable:
 | `tests/test_evaluate.py` | Metrics, rating bands and the prediction CSV format. |
 | `tests/test_explain.py` | Removing relations at prediction time and the SHAP values. |
 | `tests/test_figures.py` | The figures draw from the real graph. |
+| `tests/test_blog_figures.py` | The blog's charts draw from the committed result tables without importing torch, and its diagrams draw on the CPU, every PNG 1,400 px wide; the piece copies that the message-passing GIF marks as reached within k layers follow the graph's edges and match the counts quoted in the blog. No data download. |
+| `tests/test_demo.py` | The demo sample: drawn correctly from a synthetic puzzle table, and the shipped `demo/puzzles.csv` has the expected size and no repeats; one epoch of the demo end to end in a fresh process (CPU, no data download). |
 | `tests/test_heldout.py` | The test step: the right runs, the same code path as validation, only test caches deleted, no second scoring; end to end on a few validation puzzles. |
+| `tests/test_heldout_analyses.py` | The analyses pre-registered for the test sets (the lists of runs, averages of two runs, offset-adjusted RMSE, pair gaps within strata), checked by hand; rehearsals of `--evaluate-test` on synthetic puzzles write every table with the right numbers, or nothing when a step fails; `--out-dir` needs the official scoring first. Torch-free, no data download. |
 | `tests/test_run.py` | Command-line options and run names (the names of existing runs must not change). |
 | `tests/test_tuning.py` | The search helpers, resumable searches, the cosine schedule and weight averaging. |
 

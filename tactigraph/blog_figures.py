@@ -3,8 +3,9 @@
 Every number in these charts is read from the tables that ``run.py
 --evaluate``, ``--analyze`` and ``--evaluate-test`` write under ``results/``,
 never typed in, so a chart cannot drift from the results: rescoring a run and
-rerunning ``make_blog_figures`` redraws it. The charts are the blog's figures
-12-14 and 17-22 (the ids of the blog's figure manifest):
+rerunning ``make_blog_figures`` redraws it. The charts were drawn for the blog
+post; each file name starts with a fixed figure ID, 12-15 and 17-22 (the post
+shows its figures unnumbered and in its own order, and leaves some out):
 
 * ``12_main_results.png`` (``plot_main_results``): validation RMSE of the ten
   main models at 100k training puzzles, graph models and baselines apart from
@@ -13,6 +14,9 @@ rerunning ``make_blog_figures`` redraws it. The charts are the blog's figures
   when one input is hidden or removed.
 * ``14_architectures.png`` (``plot_architectures``): the architecture choices
   tried on G1 (layer type, readout, combining relations, weight averaging).
+* ``15_b2_maia_themes.png`` (``plot_b2_move_probabilities``): B2's RMSE per
+  theme without and with Maia-2's move probabilities as features (from
+  ``experiments/b2_maia_moves.py``).
 * ``17_themes.png`` (``plot_themes``): RMSE by Lichess theme for G2 Forcing,
   B3 fine-tuned and G2 + move probabilities, on the themes where B3 and G2
   differ the most.
@@ -26,7 +30,7 @@ rerunning ``make_blog_figures`` redraws it. The charts are the blog's figures
 * ``22_test_shift.png`` (``plot_test_shift``): how far each model's average
   prediction moves on the new puzzles, against how far the labels move.
 
-Style (the blog's figure spec): PNGs exactly ``BLOG_WIDTH_PX`` (1,400) pixels
+Style (shared by every blog figure): PNGs exactly ``BLOG_WIDTH_PX`` (1,400) pixels
 wide, since Medium shows images about 700 px wide; white background; text at
 least 11 pt (about 30 px at ``BLOG_DPI``); no titles (the blog's caption is the
 title). A model keeps one color in every chart (``MODEL_STYLES``: the
@@ -108,10 +112,10 @@ BLOG_RC = {
     "text.color": INK,
 }
 
-# Each model's name in the blog (as in the facts sheet and the figure
-# manifest), its short name for legends and direct labels, its color and its
-# marker. Keys are run families at the default 100k training puzzles; the same
-# model at another size (``b3-ema-n300k``) shares the style (``model_style``).
+# Each model's name in the blog post, its short name for legends and direct
+# labels, its color and its marker. Keys are run families at the default 100k
+# training puzzles; the same model at another size (``b3-ema-n300k``) shares
+# the style (``model_style``).
 # Short names stay unambiguous within the blog: "G2 Forcing" and "B3
 # fine-tuned", since "G2 Random" and "B3 from scratch" also appear.
 # The colors: G2 Forcing, B3 fine-tuned, G1 and B2 take
@@ -219,7 +223,8 @@ def round_half_up(value: float, digits: int = 1) -> float:
 
     Python's ``round`` rounds exact halves to even and is at the mercy of
     binary representation (246.25 is exact, 2.675 is not), so a tiny
-    sign-aware nudge comes first; it matches the facts sheet's rounding.
+    sign-aware nudge comes first; it matches the rounding of the numbers in
+    the blog post's text.
 
     Args:
         value: The number to round.

@@ -4,6 +4,9 @@ A dated lab notebook kept during the project (newest first). Numbers in older
 entries were superseded by later ones; README.md and results/ hold the final
 tables.
 
+References to the proposal and to the milestone and final reports are to
+course documents that are not part of this repository.
+
 ## Status
 
 Milestone target (from the proposal): pipeline, splits, pilot, B1/B2 and G0/G1.
@@ -48,12 +51,26 @@ After the milestone:
   `test-step`), with the analyses pre-registered (tag `prereg`)
 - [x] The README's reproduction steps, a CPU demo (`run.py --demo`), the
   diagnostics in `experiments/` and the blog's figures (`run.py
-  --blog-figures`); the blog post is submitted separately
+  --blog-figures`); the blog post, *TactiGraph: What Makes a Chess Puzzle
+  Hard?*, will be linked from the README once it is published
 
 Stretch: further graph ablations (mobility, architecture variants: both
 implemented), then a GlickFormer baseline.
 
 ## Log
+
+### 2026-12-07: blog figure 24 and cleanup for the public release
+
+- **Blog figure 24:** message passing on the example puzzle's G1 graph,
+  layer by layer. After 0, 1, 2 and 3 layers, information from 1, 4, 15 and
+  27 of its 43 piece copies has reached the mating knight (the knight
+  included). It is drawn as a GIF and a still image, and
+  `tests/test_blog_figures.py` checks the counts.
+- **README:** the release downloads use plain `curl`, which needs no GitHub
+  account once the repository is public.
+- **Wording:** machine details and references to internal documents were
+  reworded in the docs and code comments.
+- No result, model or number changed.
 
 ### 2026-12-04: held-out test sets scored once; demo, experiments, blog figures
 
@@ -174,7 +191,7 @@ puzzle mix.
 **No adjustment.** No bias correction or recalibration on test; no model,
 seed, pair or metric is added or dropped after scoring.
 
-### 2026-12-01: how Yuchen's runs were made, and running on a Slurm cluster
+### 2026-12-01: how the GATv2 / jumping-knowledge runs were made
 
 For the record only: the six runs were scored on 2026-11-23 (the entry below),
 and no number changes.
@@ -182,13 +199,13 @@ and no number changes.
 - **Code:** `main` at `2f065b5`. The code came from GitHub's zip download,
   so each run's `manifest.json` says the commit is unknown; the zip records
   it.
-- **Setup:** one GPU per model (torch 2.11.0+cu128). Each model's three
-  seeds ran one after another in one Slurm job, on the same GPU.
+- **Setup:** torch 2.11.0+cu128. The three seeds of each model ran one after
+  another on one GPU.
 - **Commands:** those of the 2026-11-18 entry,
   `uv run python run.py --model gnn --graph g1 --arch gatv2 --seed 0/1/2`
   (likewise `--arch jk`), plus `--workers 8`, with the settings in
   `results/tuning/gnn_best.json`.
-- **Before the runs,** in a CPU job (13 min in all): `run.py --data`,
+- **Before the runs,** on the CPU (13 min in all): `run.py --data`,
   `run.py --graphs --graph g1`, and `uv run pytest`: 129 passed, 5 skipped.
   Maia-2's weights were not downloaded, and the tests that need them skip.
 - **Checks** (2026-11-18 entry), seed 0 against the reference runs, and the
@@ -208,9 +225,9 @@ and no number changes.
 - **Time:** about 56 s per epoch (GATv2) and 59 s (jumping knowledge);
   1.8 GPU-hours for all six runs.
 - **Hand-off:** the runs were handed over in the repo's layout, with each
-  run's `manifest.json` and both jobs' output.
-- **Running on a Slurm cluster:** the compute nodes have no internet access,
-  among other things; see "Running on a cluster" in the README.
+  run's `manifest.json` and the console output of both models' runs.
+- **Running on a cluster:** the README's section of that name collects the
+  setup notes from these runs.
 
 ### 2026-11-23: Yuchen's runs scored; the held-out test-set step is ready
 
@@ -875,8 +892,9 @@ report's tables are updated from them (due Tue Nov 10).
     themes with at least 200 puzzles; bishop endgames are the exception.
   - It costs no extra parameters or time.
   - Letting the strongest relation win, rather than adding all ten up, suits
-    this task. Whether it becomes the main model is a team decision
-    (`team_decisions.md`, M7).
+    this task. Whether it becomes the main model is a team decision (made
+    the same day: the milestone rerun combines relations by max; see the
+    entry above).
 - **`gatv2` ties with G1** using 26% fewer parameters, but its validation
   curve is noisier, and each epoch is only about 10% faster.
 - **`jk` is worse overall** (one seed). It is better at the extreme bands
@@ -983,8 +1001,9 @@ report's tables are updated from them (due Tue Nov 10).
     nearly unbiased (−4, against B3's −45).
   - It gains most on mating attacks (mate in 2 and 3, back-rank mates,
     about −25) and gains about −15 on quiet moves, zugzwang and pawn
-    endgames. There it is still far behind B3 (+32, +79, +58); see
-    `team_decisions.md` G8.
+    endgames. There it is still far behind B3 (+32, +79, +58). How the
+    graph could represent these themes better was an open team decision at
+    the time.
 - **H2: the choice of moves is what matters, not the graph size.**
   - G2 Random has exactly as many alternatives at each decision as Forcing,
     so its graphs are just as large. It scores 255.7, level with G1, and is
@@ -994,21 +1013,21 @@ report's tables are updated from them (due Tue Nov 10).
   - Random is better than G1 by about 5 on quiet moves, zugzwang and
     defensive moves (its branches are the only ones with quiet
     alternatives). That is small and within one-seed noise, but it points
-    the same way as G8.
+    to the same themes as the gap above.
 - **Training.** Forcing's validation RMSE kept improving, with epoch-to-epoch
   noise of ±4–5: best 238.5 at epoch 13, stopped after epoch 18. Random was
   best at epoch 13 and stopped after 18. Each run took 80–90 min at 4.3–5
   min per epoch, holding about 7 GB of graphs in RAM.
   - G2 Forcing may still be undersold by the shared stopping rule, and the
-    learning rate stays constant (`team_decisions.md` M6).
+    learning rate stays constant (an open team decision at the time).
 - **To do:** seeds 1–2 for both policies, and B3's tuning, before these go
   in a final table.
 
 ### 2026-11-02: G2 caches build in bounded memory
 
 - **Problem.** The first full G2 build (100k training and 30k validation
-  puzzles, Forcing) nearly ran out of memory: under 1 GB was left
-  free. It was stopped before anything crashed.
+  puzzles, Forcing) nearly ran out of memory. It was stopped before anything
+  crashed.
   - The parts were built and saved in the main process, whose heap kept the
     freed tensors of earlier parts.
   - The training cache was loaded (5.3 GB) before the validation parts were
@@ -1027,7 +1046,7 @@ report's tables are updated from them (due Tue Nov 10).
     because earlier tests had used PyTorch. The cache test now starts the
     thread pool first, and it deadlocks without the guard.
   - Measured with 12 workers: the main process stays at 3.0 GB while parts
-    are built, and at least 15 GB stays free.
+    are built, and most of the memory stays free.
 - **Also fixed:** `run.py --graphs` reported a cache's size from its
   single-file name, so it failed on caches saved in parts. It now adds up
   the parts.
@@ -1069,8 +1088,8 @@ report's tables are updated from them (due Tue Nov 10).
   - Fine-tuned: best at epoch 3, stopped after 8; 25 minutes.
   - From scratch: 10 epochs; 25 minutes.
   - Both overfit quickly (the training loss keeps falling, validation rises).
-- **Still open:** B3's tuning (about 20 GPU-hours per variant)
-  and seeds 1–2; see `team_decisions.md`.
+- **Still open for the team:** B3's tuning (about 20 GPU-hours per variant)
+  and seeds 1–2.
 
 ### 2026-11-02: H1 (G1 without rule edges)
 
@@ -1285,7 +1304,7 @@ report's tables are updated from them (due Tue Nov 10).
     - G0/G1 graphs are unchanged from before G2.
     - Its wording notes are applied, and `describe_graph` now labels branch
       positions `b<k>@t<t>`.
-- **Open for the team** (`team_decisions.md`): ties are broken by UCI string
+- **Open for the team at the time:** ties are broken by UCI string
   order, as agreed, but this makes the promotion letters sort b < n < q < r.
   So underpromotions are picked before the queen promotion (80% of chosen
   promotions), and alphabetical order favors a-file moves among quiet checks
@@ -1297,8 +1316,8 @@ report's tables are updated from them (due Tue Nov 10).
 
 - **Cause.** PyG's `InMemoryDataset.get` keeps a copy of every graph it has
   returned. With DataLoader workers, each worker gradually fills its own
-  copy of the whole 3 GB training set. That is what exhausted the machine's
-  memory earlier tonight; the earlier explanation in this log (workers copying the parent
+  copy of the whole 3 GB training set. That is what exhausted memory earlier
+  tonight; the earlier explanation in this log (workers copying the parent
   process's memory) was wrong.
 - **Fix.** `PuzzleGraphs.get` now cuts each graph out of the collated
   tensors without caching it. Measured with 4 workers: memory stays flat
@@ -1457,8 +1476,8 @@ report's tables are updated from them (due Tue Nov 10).
   the team agrees on the GNN tuning budget (20 configurations, like B2).
 - **Good to know.**
   - Training assembles batches in the main process. Forked DataLoader
-    workers copied the parent's memory and exhausted the machine's memory
-    within two epochs.
+    workers copied the parent's memory, and memory ran out within two
+    epochs.
   - Running the CPU tests next to a GPU training run overloaded the CPU.
     The model tests now use 4 CPU threads; avoid running CPU-heavy jobs side
     by side.
@@ -1493,9 +1512,8 @@ report's tables are updated from them (due Tue Nov 10).
   - Training loads a cache in seconds.
   - **Memory warning:** building the 100k G1 graphs peaked at about 15 GB of
     RAM, because all graphs are held in memory before they are collated.
-    That fits in 16 GB of RAM for this sample, but a larger training
-    sample, or the test sets (300k and 510k puzzles), needs building in
-    chunks first.
+    A larger training sample, or the test sets (300k and 510k puzzles),
+    needs building in chunks first.
 
 ### 2026-11-01: graph builder for G0 and G1, with tests
 
@@ -1635,10 +1653,8 @@ report's tables are updated from them (due Tue Nov 10).
 
 ### 2026-10-28: no final notebook; the repo is the code deliverable
 
-- **Decision.** The course staff confirmed that the final submission can be a
-  well-documented GitHub repo with clear instructions on how to run it,
-  instead of the course's default notebook format. We're dropping the
-  notebook; the blog post will link to this repo.
+- **Decision.** The repo, not a notebook, is the code deliverable; the blog
+  post links to it.
 - **What changed.**
   - The README has a "Reproducing the results" section: one row per step,
     with its `run.py` command, what it writes and its status. Fill in your
