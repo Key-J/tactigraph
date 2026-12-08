@@ -17,9 +17,9 @@ regresses the rating. Our best model on validation fuses the graph with
 knowledge from Maia-2, a pretrained model of human chess moves: Maia-2's
 probability of every move becomes a feature of that move's edge.
 
-Team: Yikun Wang, Yuchen Wang, Xinyu Li (Stanford CS224W, Autumn 2026). Blog
-post: *TactiGraph: What Makes a Chess Puzzle Hard?* (Medium; the link will be
-added here once it is published).
+Team: Yikun (Jackie) Wang, Yuchen Wang, Xinyu Li (Stanford CS224W, Autumn
+2026). Blog post: *TactiGraph: What Makes a Chess Puzzle Hard?* (Medium; the
+link will be added here once it is published).
 
 **Contents:** [Results](#results) ·
 [Quick start](#quick-start-no-gpu-a-few-minutes) · [Setup](#setup) ·
@@ -106,11 +106,14 @@ every analysis declared in advance in `PROGRESS.md` on 2026-12-04 (git tag
 | G2 + move probabilities (300k) | 195.4 ± 0.9 | 195.5 ± 0.6 | 194.6 ± 0.9 |
 
 The in-distribution test set reproduces validation within 2 points and keeps
-its ranking. On the new puzzles the ranking holds with one exception: G1 +
-move probabilities (229.4) falls just behind fine-tuned B3 (228.4), every seed
-of B3 ahead. The trained GNNs from G1 on and B3 lose at most 6.3 points there,
-B2 about 11, G0 31 and the training mean 54 (its prediction is about 100
-points too high on new puzzles). The pre-registered
+its ranking. On the new puzzles, the ranking within each training size holds
+with one exception: G1 + move probabilities (229.4) falls just behind
+fine-tuned B3 (228.4), every seed of B3 ahead. (Across sizes, G2 + move
+probabilities at 100k, 213.3, also falls just behind G2 Forcing and B3 at
+300k, 212.0 and 212.5.) Measured as new-puzzle test RMSE minus in-distribution
+test RMSE, the trained GNNs from G1 on and B3 lose at most 6.3 points on the
+new puzzles, B2 about 11 (10 at 300k), G0 31 and the training mean 54 (its
+prediction is about 100 points too high on new puzzles). The pre-registered
 analyses (seed ensembles, averages of G2 and B3, gaps within strata of
 solution length and mate-or-not, the shift of the average prediction) are in
 `results/metrics_test_*.csv` and `results/analysis/test_*.csv`.
@@ -198,7 +201,8 @@ The first run downloads the Lichess puzzle database from Hugging Face
 two pinned commits: `bde6256fd0fb` (7 September 2026) supplies every puzzle
 and its rating, and `c9eca7483e39` (4 September 2025) tells which puzzles are
 new since then. It then assigns every puzzle to a split, caches the result,
-and writes `results/data_split_sizes.csv` and the rating histograms. That
+and writes `results/data_split_sizes.csv`, the rating histograms and
+`results/data_label_noise.csv` (how noisy the ratings themselves are). That
 takes a few minutes; later runs reuse the files.
 
 The splits come from a hash of each puzzle's game ID, not from a random seed,
@@ -224,11 +228,19 @@ The top of `tactigraph/data.py` explains the splits in detail.
 
 ### Maia-2 weights
 
-Fine-tuning B3 (`--model b3`), the move probabilities (`--move-maia`) and the
-position embeddings (`--position-input`) need Maia-2's pretrained "rapid"
-weights (280 MB). B3 from scratch, B1, B2 and every other GNN run do not. On
-first use, the `maia2` package downloads them from Google Drive into
-`cache/maia2/` and checks their SHA-256. If that download fails (on an offline machine, for
+Fine-tuning B3 (`--model b3`) and computing Maia-2's move probabilities
+(`--move-maia`) or position embeddings (`--position-input`) need Maia-2's
+pretrained "rapid" weights (280 MB). So do the test step (`--predict-test`),
+which computes the move probabilities of the test puzzles for the
+move-probability runs; `experiments/b2_maia_moves.py` (unless the G1
+move probabilities are already cached; its `--dry-run` always computes
+them); and explaining a move-probability run (`--explain
+g2-maiamoves-aggrmax-ema`) if the G2 or G1 move probabilities of the
+validation subsample are not cached yet. B3 from scratch, B1, B2 and every
+other GNN run do not, and neither does predicting with a saved B3
+checkpoint, which holds the whole fine-tuned network. On first use, the
+`maia2` package downloads them from Google Drive into `cache/maia2/` and
+checks their SHA-256. If that download fails (on an offline machine, for
 example), download `rapid_model.pt` by hand from
 <https://drive.google.com/uc?id=1gbC1-c7c0EQOPPAVpGWubezeEW8grVwc> (the link
 in `maia2`'s source) and place it at `cache/maia2/rapid_model.pt`; `maia2`
@@ -257,7 +269,8 @@ skip until the file is there.
 
 ## Reproducing the results
 
-Every number and figure comes from a `run.py` command; `uv run python run.py
+Every number and figure comes from a command in the table below, all of them
+`run.py` commands except the two scripts of step 14; `uv run python run.py
 --help` lists every option. Each model run trains on the training sample
 (100k unless `--train-size` says otherwise), keeps the epoch with the best
 validation RMSE, and writes:
@@ -269,12 +282,13 @@ validation RMSE, and writes:
 
 Run names encode the options, e.g. `g2-maiamoves-aggrmax-ema-n300k_seed1` is
 G2 + move probabilities, max over relations, weight averaging, 300k training
-puzzles, seed 1. Prefix every command below with `uv run python run.py`.
+puzzles, seed 1. Prefix every command below with `uv run python run.py`
+(step 14 gives its commands in full).
 Times are for one run unless stated otherwise.
 
 | Step | Command | Writes | Time |
 |---|---|---|---|
-| 1. Data and splits | `--data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` (and `.pdf`) | a few minutes |
+| 1. Data and splits | `--data` | `results/data_split_sizes.csv`, `results/data_rating_histograms.png` (and `.pdf`), `results/data_label_noise.csv` (how noisy the ratings are: the RMS rating deviation, the RMS rating change between the two snapshots, and the rating difference within pairs of identical puzzles with the noise per rating it implies, about 94 points) | a few minutes |
 | 2. Pilot and graph caches | `--pilot`; `--graphs --graph g1` (likewise `g0`; `--graph g2 --branches forcing`, likewise `random`) | `results/pilot_graphs.csv`; caches in `cache/graphs/` | pilot about 1 min; caches about 3.5 min (G1), 2.5 min (G0), 10 min per G2 policy. Model runs build a missing cache themselves |
 | 3. B1 and B2 | `--model b1`; `--model b2 --tune` (20 LightGBM configurations), then `--model b2 --seed 0` (likewise 1, 2) | `results/preds/b1_seed0.csv`, `b2_seed*.csv`; `results/tuning/b2_search.csv`, `b2_best.json` | B1 seconds; B2 features about 1.5 min the first time, search about 2 min, each seed under 1 min |
 | 4. GNN settings | `--model gnn --tune` (20 configurations on G1; resumable) | `results/tuning/gnn_search.csv`, `gnn_best.json` (used by every GNN run) | about 5 GPU-hours in all |
@@ -287,7 +301,7 @@ Times are for one run unless stated otherwise.
 | 11. Graph-construction figures | `--figures` | `results/figures/graph_positions.pdf`, `graph_rule_edges.pdf`, `graph_over_time.pdf` (and PNGs) | seconds |
 | 12. Explainability | `--explain g2-aggrmax-ema g2-random-aggrmax-ema g1-aggrmax b2`, then `--explain g2-maiamoves-aggrmax-ema` | `results/analysis/reliance_<run>.csv`, `results/analysis/b2_shap.csv` | about 30 min, then 15 min |
 | 13. Held-out test sets (once, at the end) | `--predict-test --check-on-val --mmap-graphs --graph-cache-dir DIR` (a dry run on the validation subsample), then `--predict-test --mmap-graphs --graph-cache-dir DIR`, then `--evaluate-test`; to re-score released predictions after the official scoring, `--evaluate-test --out-dir DIR` | `results/analysis/test_step_check.csv` and `test_step_check.json`; `results/preds_test/<split>/<run>.csv` and `manifest.json`; `results/metrics_test.csv`, `metrics_test_summary.csv`, `metrics_test_bands.csv`, `metrics_test_ensembles.csv`; in `results/analysis/`: `test_averages.csv` and `val_averages.csv`, `test_indist_by_themes.csv`, `test_new_by_themes.csv`, `test_*_by_solution_plies.csv`, `test_shift.csv`, `test_pairs.csv`, `test_pairs_by_stratum.csv`, `test_pairs_adjusted.csv` (the analyses pre-registered in `PROGRESS.md`, 2026-12-04) | the G2 cache of the new puzzles needs about 27 GB of free disk |
-| 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | `uv run python experiments/b2_maia_moves.py`; `uv run python experiments/bias_check.py` (see `experiments/README.md`) | `results/experiments/*.csv` | a few minutes each on a GPU |
+| 14. Diagnostics in `experiments/` (B2 + Maia-2 move probabilities; bias on training puzzles) | `uv run python experiments/b2_maia_moves.py`; `uv run python experiments/bias_check.py` (see `experiments/README.md`) | `results/experiments/*.csv` | on a GPU: `b2_maia_moves.py` a few minutes, `bias_check.py` about 10 minutes once the G1 and G2 graph caches exist |
 | 15. Blog figures | `--blog-figures` (after steps 10, 13 and 14, whose tables the charts read) | `results/figures/blog/*.png` and the GIFs `06_build.gif` and `24_message_passing.gif`, 1,400 px wide | a few minutes on a CPU |
 
 **Notes on the steps.**
@@ -323,7 +337,9 @@ Times are for one run unless stated otherwise.
 - **Explorations** (`--exp`, with `--move-maia`): four one-change variants of
   G2 + move probabilities at 30k (`policy`, `summary`, `elo2300`, `lr3e-4`;
   `EXPERIMENTS` in `run.py`; unrelated to the `experiments/` folder of step
-  14), run after the test step on validation only.
+  14), run after the test step on validation only, e.g.
+  `uv run python run.py --model gnn --graph g2 --arch aggrmax --ema --move-maia --train-size 30000 --exp policy --seed 0`
+  (run name `g2-maiamoves-xpolicy-aggrmax-ema-n30k_seed0`).
   They are not part of the reported results; PROGRESS.md (2026-12-05)
   records them.
 - **Training-set size** (`--train-size N`): the first N puzzles of a fixed
@@ -335,6 +351,11 @@ Times are for one run unless stated otherwise.
   `--graph-cache-dir DIR` puts them in another folder (under WSL2, choose a
   folder on the Linux file system, not under `/mnt/`). It needs forked
   `DataLoader` workers, so it works on Linux and WSL2 only.
+- **Processes** (`--workers N`): how many processes the CPU-bound steps use
+  (building the split table, the graph caches and B2's features, and
+  encoding the boards for Maia-2's tables), and how many threads LightGBM
+  uses; the default is half the CPU cores. The data loaders that feed the
+  GPU always use four workers.
 - **Looking at one graph.** `--describe <puzzle id>` prints the board (from
   the solver's side) and every edge in words, for checking a graph by eye.
 - **The test step** predicts both test sets with the 33 runs of
@@ -361,12 +382,15 @@ holds them as four archives, which unzip into place from the repository root:
 - `test_predictions.zip`: `results/preds_test/` (the 33 test runs on both test
   sets, and `manifest.json` with the code commit and checkpoint fingerprints);
 - `validation_predictions.zip`: `results/preds/` (89 of the 95 validation
-  runs; the prediction files of the six weight-averaged runs of H1 and B3
-  from scratch, `g1-norule-aggrmax-ema` and `b3-scratch-ema` seeds 0–2,
-  stayed on the machine that made them and are not in the release; their
-  rows in the committed tables stand as recorded);
+  runs; for the six weight-averaged runs of H1 and B3 from scratch,
+  `g1-norule-aggrmax-ema` and `b3-scratch-ema` seeds 0–2, their prediction
+  files were not kept with the other runs' predictions, so they are not in
+  the release; their rows in the committed tables stand as recorded);
 - `test_checkpoints.zip`: `checkpoints/` for the 26 trained runs of the test
-  step, so `--predict-test` can be rerun without training;
+  step, so `--predict-test` can be rerun without training (the B3
+  checkpoints hold the whole fine-tuned network, but the move-probability
+  runs still need Maia-2's pretrained weights; see
+  [Maia-2 weights](#maia-2-weights));
 - `training_logs.zip`: `results/logs/`, one row per epoch;
 
 plus `SHA256SUMS`. The downloads are public and need no GitHub account. From
@@ -401,7 +425,10 @@ gh release download submission --repo Key-J/tactigraph
 4. Compare: `cmp rescore/metrics_test.csv results/metrics_test.csv` (and the
    other `rescore/` tables against `results/`), and
    `git diff --stat -- 'results/*.csv'` for validation (no output means
-   every table is reproduced).
+   every table is reproduced). Rerunning `--data` and `--analyze` also
+   redraws the committed PDF figures (`results/data_rating_histograms.pdf`,
+   `results/analysis/report_*.pdf`), which then differ only in their
+   embedded creation date, so `git status` lists them as modified.
 
 ## Code map
 
@@ -426,6 +453,10 @@ functions, classes and constants, and `run.py` runs them.
 | `tactigraph/demo.py` | The CPU smoke test behind `run.py --demo`: B1 and a small G1 model on the 1,300 puzzles in `demo/puzzles.csv`, with the project's own graph builder, training loop and metrics. |
 | `run.py` | The command line: data, graph caches, every model run, searches, evaluation, analysis, explainability, figures and the test step. |
 | `experiments/` | Two diagnostic scripts behind statements in the blog post, run on their own with `uv run python experiments/<script>.py` (see `experiments/README.md`). |
+| `tests/` | The test suite (see [Design and tests](#design-and-tests)). |
+| `demo/` | The 1,300 bundled puzzles of `run.py --demo` (`demo/puzzles.csv`), and a README on what they are and how they were drawn. |
+| `results/` | The committed outputs of the steps above: data summaries, metric tables, analyses, search records, figures and the test step's `manifest.json`. Predictions and training logs are in the release (see [Released artifacts](#released-artifacts)). |
+| `scratch/` | Personal scratch space; its contents are ignored by git. |
 
 ## Design and tests
 
@@ -457,6 +488,7 @@ Three interfaces keep the parts independent and every method comparable:
 | `tests/test_hybrid.py` | Maia-2 embeddings and move probabilities line up with the graph's positions and move edges. |
 | `tests/test_evaluate.py` | Metrics, rating bands and the prediction CSV format. |
 | `tests/test_explain.py` | Removing relations at prediction time and the SHAP values. |
+| `tests/test_explore.py` | The `--exp` explorations: Maia-2's policy statistics and the puzzle-level summary features against hand counts; the summary head starts at exactly zero, gets gradients, and runs in training mode on a batch of one graph; run names, and the refusal without `--move-maia`; the policy table gets its own move-table cache, and a cached table of the wrong width is refused; building the move table keeps no autograd graph (CPU, no data download). |
 | `tests/test_figures.py` | The figures draw from the real graph. |
 | `tests/test_blog_figures.py` | The blog's charts draw from the committed result tables without importing torch, and its diagrams draw on the CPU, every PNG 1,400 px wide; the piece copies that the message-passing GIF marks as reached within k layers follow the graph's edges and match the counts quoted in the blog. No data download. |
 | `tests/test_demo.py` | The demo sample: drawn correctly from a synthetic puzzle table, and the shipped `demo/puzzles.csv` has the expected size and no repeats; one epoch of the demo end to end in a fresh process (CPU, no data download). |

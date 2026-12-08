@@ -104,13 +104,16 @@ def test_feature_statistics_unwraps_nested_wrappers():
     from tactigraph.model import feature_statistics
 
     class Base(list):
-        pass
+        """A list standing in for a graph dataset, with one collated ``_data`` block."""
 
     base = Base()
     base._data = next(iter(DataLoader([make_dummy_graph("g1", seed=i) for i in range(3)], batch_size=3)))
 
     class Wrap:
+        """A wrapper that exposes its dataset as ``.graphs``, like the Maia-2 wrappers."""
+
         def __init__(self, graphs):
+            """Keep the wrapped dataset."""
             self.graphs = graphs
 
     stats_direct = feature_statistics(base)

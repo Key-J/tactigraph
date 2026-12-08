@@ -474,6 +474,7 @@ def test_random_branches_are_reproducible_and_match_forcing_counts():
     assert _branches(random_a) == _branches(random_b)
 
     def alternatives_per_decision(positions):
+        """The parent position of every alternative, sorted (one entry per alternative)."""
         return sorted(parent for parent, _, kind, _ in _branches(positions) if kind == "alternative")
 
     assert alternatives_per_decision(random_a) == alternatives_per_decision(forcing) == [1, 3]
@@ -575,6 +576,7 @@ def test_failed_cache_part_raises_and_leaves_no_cache(tmp_path, monkeypatch):
     from tactigraph.graphs import load_or_build_graphs
 
     def broken_build(*args, **kwargs):
+        """Stand-in for ``build_graphs`` that always fails."""
         raise ValueError("simulated failure")
 
     monkeypatch.setattr(graphs_module, "build_graphs", broken_build)
@@ -612,6 +614,7 @@ def reference_rule_edges(pieces: dict) -> dict:
     edges = {"attacks": set(), "defends": set(), "xray": set()}
 
     def classify(source, target):
+        """Record source -> target as an attack (other side) or a defence (own side, not a king)."""
         mine, other = pieces[source], pieces[target]
         if other[1] != mine[1]:
             edges["attacks"].add((source, target))

@@ -1321,7 +1321,7 @@ def build_graphs(
     Args:
         rows: Puzzle table (e.g. from ``select_puzzles``) with columns
             ``PuzzleId``, ``FEN``, ``Moves`` and ``Rating``.
-        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"``.
         mobility: Passed to ``puzzle_to_graph``.
         processes: Worker processes; 1 builds in this process.
         with_rule_edges: Passed to ``puzzle_to_graph`` (``False`` for H1).
@@ -1402,6 +1402,7 @@ class PuzzleGraphs(InMemoryDataset):
     """
 
     def __init__(self, path, transform=None, mmap: bool = False):
+        """Load the cache file, memory-mapped if ``mmap`` (arguments as in the class docstring)."""
         super().__init__(root=None, transform=transform)
         self.mapped = mmap
         if mmap:
@@ -1490,6 +1491,7 @@ class PuzzleGraphParts(torch.utils.data.ConcatDataset):
     """
 
     def __init__(self, paths: list, mmap: bool = False):
+        """Open every part as a ``PuzzleGraphs`` and chain them in order."""
         super().__init__([PuzzleGraphs(path, mmap=mmap) for path in paths])
 
     @property
@@ -1582,13 +1584,13 @@ def load_or_build_graphs(
     with_rule_edges: bool = True,
     branch_policy: str = "forcing",
     mmap: bool = False,
-) -> PuzzleGraphs:
+) -> PuzzleGraphs | PuzzleGraphParts:
     """Load a sample's graphs from the cache, building and caching them first if needed.
 
     Args:
         rows: The puzzle sample, e.g. ``select_puzzles(table, "train", n=TRAIN_SAMPLE)``.
         split: Its split name (part of the cache file name).
-        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"``.
         mobility: Passed to ``puzzle_to_graph``.
         processes: Worker processes for building.
         cache_dir: Root cache folder.

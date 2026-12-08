@@ -151,6 +151,7 @@ def test_cache_names_follow_the_graph_caches():
 
 
 def _with_random_maia(graphs: list) -> list:
+    """Give every graph's position nodes random float16 Maia-2 embeddings (seeded by its index); return the graphs."""
     for i, graph in enumerate(graphs):
         generator = torch.Generator().manual_seed(i)
         graph[POSITION].maia = torch.randn(graph[POSITION].num_nodes, MAIA_EMBEDDING_DIM, generator=generator).half()
@@ -334,15 +335,20 @@ class _CountingPool:
     """A stand-in for a worker pool that runs jobs at once and counts how many are submitted but not yet taken."""
 
     def __init__(self):
+        """Start with no jobs in flight."""
         self.in_flight, self.most_in_flight = 0, 0
 
     def apply_async(self, function, args):
+        """Run the job now and count it in flight until its result is taken."""
         self.in_flight += 1
         self.most_in_flight = max(self.most_in_flight, self.in_flight)
         pool, value = self, function(*args)
 
         class Result:
+            """The job's result, taken with ``get`` like a ``multiprocessing`` ``AsyncResult``."""
+
             def get(self):
+                """Return the job's value and count it as taken."""
                 pool.in_flight -= 1
                 return value
 

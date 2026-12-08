@@ -238,7 +238,8 @@ rescore/
 # Personal scratch space stays local; only the folder itself is tracked
 scratch/*
 !scratch/.gitkeep
-# notebooks/ is the old name of scratch/; keep leftover local files out of git
+# The scratch folder was once named notebooks/; it stays ignored in case an
+# older local copy still has one
 notebooks/
 
 # Report drafts are kept outside this repository

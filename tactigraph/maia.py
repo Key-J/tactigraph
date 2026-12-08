@@ -176,6 +176,7 @@ class MaiaPuzzles(torch.utils.data.Dataset):
     """
 
     def __init__(self, rows):
+        """Compute every puzzle's line and keep the ratings and IDs."""
         self.lines = [maia_line(fen, moves) for fen, moves in zip(rows["FEN"], rows["Moves"])]
         self.ratings = torch.tensor(rows["Rating"].to_numpy(dtype=float), dtype=torch.float)
         self.puzzle_ids = rows["PuzzleId"].astype(str).tolist()
@@ -210,6 +211,7 @@ class MaiaBatch:
     """
 
     def __init__(self, items: list):
+        """Collate a list of ``MaiaPuzzles`` items (used as the DataLoader's ``collate_fn``)."""
         self.boards = torch.cat([item["boards"] for item in items])
         self.move_index = torch.cat([item["move_index"] for item in items])
         self.side_info = torch.cat([item["side_info"] for item in items])
@@ -295,6 +297,7 @@ class MaiaGRU(nn.Module):
         dropout: float = 0.1,
         aux_weight: float = AUX_WEIGHT,
     ):
+        """Build the backbone, move MLP, GRU and head, and hook the backbone's embedding."""
         super().__init__()
         self.maia = maia_backbone(pretrained)
         self.aux_weight = aux_weight

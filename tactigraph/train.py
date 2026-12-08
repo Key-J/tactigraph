@@ -143,9 +143,13 @@ class WeightAverage:
         model: The model being trained.
         decay: Long-run decay; 0.999 averages over roughly the last 1,000
             steps (about 1.3 epochs of 100k puzzles at batch size 128).
+
+    Raises:
+        ValueError: If ``decay`` is not strictly between 0 and 1.
     """
 
     def __init__(self, model: nn.Module, decay: float):
+        """Start the average at a copy of the model's current weights."""
         if not 0.0 < decay < 1.0:
             raise ValueError(f"ema_decay must be in (0, 1), got {decay}")
         self.decay, self.steps = decay, 0

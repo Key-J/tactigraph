@@ -88,6 +88,7 @@ def test_b3_search_tries_its_learning_rates_with_the_weight_average(tmp_path, mo
     calls = []
 
     def fake_train_b3(settings, model_name, train, val, seed, checkpoint_path=None):
+        """Stand-in for ``train_b3``: record the settings, return a fixed history for each learning rate."""
         calls.append(settings)
         rmse = {1e-5: 230.0, 3e-5: 225.0, 1e-4: 228.0}[settings["lr"]]  # 3e-5 is best
         history = pd.DataFrame({"epoch": [1, 2], "val_rmse": [rmse + 5, rmse]})
@@ -133,6 +134,7 @@ def test_feature_ablations_reach_the_model_settings(tmp_path, monkeypatch):
     seen = {}
 
     def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None, move_maia_stats=None):
+        """Stand-in for ``train_gnn``: record the settings, return a dummy model and history."""
         seen["settings"] = settings
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         return torch.nn.Linear(1, 1), pd.DataFrame({"epoch": [1], "val_rmse": [250.0]}), None
@@ -160,6 +162,7 @@ def test_feature_ablations_reach_the_model_settings(tmp_path, monkeypatch):
         ["--model", "gnn", "--position-input", "maia", "--ablation", "nodeg"],  # no piece graph to ablate
         ["--model", "b3", "--position-input", "hybrid"],
         ["--model", "gnn", "--tune", "--position-input", "hybrid"],
+        ["--describe", "00sHx", "--graph", "g2", "--branches", "random"],  # --describe shows Forcing branches
     ],
 )
 def test_combinations_that_would_do_nothing_are_refused(argv):
@@ -228,6 +231,7 @@ def test_move_maia_option_naming_refusals_and_settings(tmp_path, monkeypatch):
     table = {"log_probs": torch.tensor([[-1.0, -2.0, -3.0], [-3.0, -2.0, -1.0]])}
 
     def fake_train_gnn(settings, train_graphs, val_graphs, ratings, seed, checkpoint_path=None, move_maia_stats=None):
+        """Stand-in for ``train_gnn``: record the settings, move statistics and training data; return a dummy model."""
         seen.update(settings=settings, stats=move_maia_stats, train=train_graphs)
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         return torch.nn.Linear(1, 1), pd.DataFrame({"epoch": [1]}), None

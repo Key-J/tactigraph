@@ -47,6 +47,7 @@ def test_pre_registered_lists():
 
 
 def _preds(tmp_path, name, ids, values):
+    """Write a prediction CSV ``<name>.csv`` with these puzzle IDs and predictions; return its path."""
     path = tmp_path / f"{name}.csv"
     pd.DataFrame({"puzzle_id": ids, "y_pred": values}).to_csv(path, index=False)
     return path
@@ -109,6 +110,7 @@ def test_pair_gaps_by_stratum_by_hand(tmp_path):
 
 
 def _synthetic_puzzles(n_per_split=40):
+    """A puzzle table with ``n_per_split`` puzzles in each of four splits (1 to 7 solution plies, random ratings)."""
     rng = np.random.default_rng(0)
     rows = []
     for split in ("test_indist", "test_new", "val", "train"):
@@ -211,6 +213,7 @@ def test_evaluate_test_sets_writes_nothing_when_a_computation_fails(tmp_path, mo
     import tactigraph.heldout as heldout
 
     def broken(*args, **kwargs):
+        """Stand-in for ``shift_table`` that always fails."""
         raise RuntimeError("simulated failure")
 
     monkeypatch.setattr(heldout, "shift_table", broken)

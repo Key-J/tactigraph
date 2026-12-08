@@ -225,6 +225,7 @@ def plot_position_tree(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TEX
     pitch_x, pitch_y = board_size + gap_x, board_size + gap_y
 
     def corner(i):
+        """Lower-left corner of board ``i`` in the figure's data units (one square = 1)."""
         column, row_index = slot[i]
         return (column - first_step) * pitch_x, -row_index * pitch_y
 
@@ -341,6 +342,7 @@ def plot_rule_edges(row: dict = EXAMPLE_PUZZLE, time_step: int = 1, path=None,
         raise ValueError(f"a piece of s_{time_step} stands outside files {files}")
 
     def center(i):
+        """Plot coordinates of piece node ``i``: the center of its square."""
         square = nodes[i][1]
         return chess.square_file(square) + 0.5, chess.square_rank(square) + 0.5
 
@@ -406,6 +408,7 @@ def _piece_groups(data, num_nodes: int) -> list:
     parent = list(range(num_nodes))
 
     def find(i):
+        """Root of node ``i``'s group, halving the path on the way."""
         while parent[i] != i:
             parent[i] = parent[parent[i]]
             i = parent[i]
@@ -475,6 +478,7 @@ def plot_piece_timeline(row: dict = EXAMPLE_PUZZLE, path=None, width: float = TE
 
     column_width, row_height = 1.6, 0.62
     def center(i):
+        """Plot coordinates of piece node ``i``: its position's column, its piece's row."""
         return nodes[i][0] * column_width, -row_of[groups[i]] * row_height
 
     height = scale * (1.6 + 0.24 * len(ordered))

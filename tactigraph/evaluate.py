@@ -27,8 +27,10 @@ RMSE by 400-point rating band. Runs of one model that differ only in their
 seed (``g1_seed0``, ``g1_seed1``, ...) are summarized as mean and standard
 deviation by ``summarize_runs``; ``score_ensembles`` also scores each such
 model's seed ensemble (its runs' predictions averaged per puzzle), reported
-as a separate row. ``label_noise_diagnostics`` gives the
-label-uncertainty numbers reported next to the results.
+as a separate row. ``label_noise_diagnostics`` measures how noisy the
+rating labels themselves are (the rating deviation, the rating change between
+the two snapshots, and the rating difference between identical puzzles);
+``run.py --data`` writes these numbers to ``results/data_label_noise.csv``.
 
 Error analysis (``run.py --analyze``): ``breakdown_table`` compares the
 models' RMSE across groups of puzzles (rating band, solution length, the
@@ -407,19 +409,38 @@ def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:
     """Measure how noisy the rating labels are, independently of any model.
 
     No model can be expected to beat the noise in its own labels, so these
-    numbers are reported next to the results.
+    numbers are reported next to the results (``run.py --data`` writes them
+    to ``results/data_label_noise.csv``).
+
+    The duplicate-pair estimate compares puzzles that are the same to a
+    solver. The ``group`` column of ``load_puzzles`` joins puzzles that share
+    a game or a ``tactigraph.data.duplicate_key`` (the position after the
+    setup move and the solution, seen from the solver's side). In this
+    snapshot every puzzle comes from its own game, so a group of two or more
+    puzzles is a set of such duplicates. Only sets with exactly two kept
+    puzzles count: each puzzle is then in at most one pair, so no rating is
+    counted twice, whereas taking every pair of a larger set (k puzzles give
+    k(k-1)/2 pairs) would let the few largest sets dominate. If both ratings
+    of a pair carry independent errors of the same size, their difference
+    has twice the variance of one error, so the noise in one rating is the
+    RMS difference divided by sqrt(2).
 
     Args:
         puzzles: Puzzles from ``load_puzzles`` (all of them, or one split),
-            with columns ``Rating``, ``RatingDeviation``, ``rating_2025`` and
-            ``rd_2025``.
-        max_rd: Rating-deviation limit that defines a settled rating.
+            with columns ``Rating``, ``RatingDeviation``, ``rating_2025``,
+            ``rd_2025`` and ``group``.
+        max_rd: Rating-deviation limit that defines a settled rating; the
+            puzzles at or below it are the kept ones.
 
     Returns:
         Dict with ``rms_rd`` (root-mean-square rating deviation of the puzzles
         with RD at most ``max_rd``), ``n_settled_both`` (puzzles settled in
-        both snapshots) and ``rms_change`` (root-mean-square rating change
-        between the 2025 and 2026 snapshots among those).
+        both snapshots), ``rms_change`` (root-mean-square rating change
+        between the 2025 and 2026 snapshots among those),
+        ``n_duplicate_pairs`` (duplicate sets with exactly two kept puzzles),
+        ``rms_pair_difference`` (root-mean-square difference between the two
+        2026 ratings of those pairs; NaN when there is no pair) and
+        ``noise_per_rating`` (``rms_pair_difference / sqrt(2)``).
     """
     rd = puzzles["RatingDeviation"].to_numpy(dtype=float)
     kept = rd <= max_rd
@@ -428,10 +449,23 @@ def label_noise_diagnostics(puzzles: pd.DataFrame, max_rd: float = 80) -> dict:
     change = puzzles["Rating"].to_numpy(dtype=float)[both] - puzzles["rating_2025"].to_numpy(
         dtype=float, na_value=np.nan
     )[both]
+
+    # Duplicate pairs: sort the kept puzzles by group, then take the groups
+    # with exactly two kept members (their two rows are adjacent).
+    kept_groups = puzzles["group"].to_numpy()[kept]
+    kept_ratings = puzzles["Rating"].to_numpy(dtype=float)[kept]
+    order = np.argsort(kept_groups, kind="stable")
+    _, first, size = np.unique(kept_groups[order], return_index=True, return_counts=True)
+    pair_start = first[size == 2]  # positions in the sorted order
+    difference = kept_ratings[order[pair_start]] - kept_ratings[order[pair_start + 1]]
+    rms_pair_difference = float(np.sqrt(np.mean(difference**2))) if len(difference) else float("nan")
     return {
         "rms_rd": float(np.sqrt(np.mean(rd[kept] ** 2))),
         "n_settled_both": int(both.sum()),
         "rms_change": float(np.sqrt(np.mean(change**2))),
+        "n_duplicate_pairs": int(len(difference)),
+        "rms_pair_difference": rms_pair_difference,
+        "noise_per_rating": float(rms_pair_difference / np.sqrt(2)),
     }
 
 

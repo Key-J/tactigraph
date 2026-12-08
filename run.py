@@ -23,9 +23,9 @@ Examples::
     uv run python run.py --evaluate-test               # once, after that: score them
 
 ``--data`` downloads the puzzles and builds the splits (once; later runs
-reuse them), then writes the split sizes and rating histograms to
-``results/``. Each model run trains on the 100k training sample and writes its
-predictions for the 30k validation subsample to
+reuse them), then writes the split sizes, the rating histograms and the
+label-noise estimates to ``results/``. Each model run trains on the 100k
+training sample and writes its predictions for the 30k validation subsample to
 ``results/preds/<run name>.csv`` with columns ``puzzle_id, y_pred``.
 ``--evaluate`` scores every such file with ``tactigraph.evaluate`` and writes
 the metric tables to ``results/``. The two held-out test sets are scored only
@@ -45,6 +45,7 @@ from pathlib import Path
 import pandas as pd
 
 from tactigraph.data import (
+    MAX_RATING_DEVIATION,
     TRAIN_SAMPLE,
     VAL_SAMPLE,
     load_puzzles,
@@ -58,6 +59,7 @@ from tactigraph.evaluate import (
     incomplete_models,
     keep_unscored_columns,
     keep_unscored_rows,
+    label_noise_diagnostics,
     plot_band_rmse,
     plot_model_comparison,
     plot_predicted_vs_true,
@@ -199,18 +201,18 @@ def parse_args(argv=None) -> argparse.Namespace:
         argv: Argument list to parse; ``None`` reads ``sys.argv``.
 
     Returns:
-        The parsed options: ``data``, ``pilot``, ``graphs``, ``describe``,
-        ``evaluate``, ``analyze``, ``figures``, ``model``, ``graph``, ``branches``,
-        ``ablation``, ``arch``, ``tune``, ``ema``, ``train_size``,
-        ``mmap_graphs``, ``graph_cache_dir``, ``predict_test``,
-        ``check_on_val``, ``keep_test_caches``, ``evaluate_test``, ``out_dir``,
-        ``seed`` and ``workers``.
+        The parsed options, one attribute per flag, named after the flag with
+        its dashes turned into underscores (``--move-maia`` ->
+        ``args.move_maia``); ``--help`` lists them all.
     """
     parser = argparse.ArgumentParser(description="Prepare the data, or train and evaluate one TactiGraph model.")
     parser.add_argument(
         "--data",
         action="store_true",
-        help="only prepare the data: download, build the splits, report split sizes and rating histograms",
+        help=(
+            "only prepare the data: download, build the splits, report split sizes, rating histograms "
+            "and label noise"
+        ),
     )
     parser.add_argument(
         "--pilot",
@@ -225,7 +227,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument(
         "--describe",
         metavar="PUZZLE_ID",
-        help="print the graph of one puzzle (variant from --graph) edge by edge, for checking it by eye",
+        help="print the graph of one puzzle (variant from --graph; G2 with its Forcing branches) edge by edge,"
+        " for checking it by eye",
     )
     parser.add_argument(
         "--evaluate",
@@ -472,6 +475,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     if args.branches != "forcing" and args.graph != "g2":
         # otherwise ignored, and the run would be named (and overwrite) the plain G0/G1 run
         parser.error("--branches applies to --graph g2")
+    if args.describe and args.branches != "forcing":
+        parser.error("--describe shows G2 with its Forcing branches; --branches does not apply")
     if args.ablation and not (args.model == "gnn" or args.graphs):
         parser.error("--ablation applies to --model gnn and --graphs")
     if args.move_maia and (args.model != "gnn" or args.tune):
@@ -542,11 +547,36 @@ def sample_size_label(n: int) -> str:
     return str(n)
 
 
-def prepare_data(workers: int) -> None:
-    """Build or load the puzzle table, then report on its splits.
+# What each row of results/data_label_noise.csv (written by --data) measures;
+# the numbers come from tactigraph.evaluate.label_noise_diagnostics. A puzzle
+# is kept when its rating deviation is at most MAX_RATING_DEVIATION, the
+# filter every model's data goes through.
+LABEL_NOISE_MEANINGS = {
+    "max_rd": "rating-deviation limit: a puzzle is kept (its rating is settled) when its RD is at most this",
+    "rms_rd": "root-mean-square rating deviation of the kept puzzles (2026 snapshot)",
+    "n_settled_both": "kept puzzles whose 2025 rating was settled too (2025 RD at most the limit)",
+    "rms_change": "root-mean-square change of those puzzles' ratings from the 2025 to the 2026 snapshot",
+    "n_duplicate_pairs": (
+        "pairs of identical puzzles: duplicate sets (same position after the setup move and same solution, "
+        "seen from the solver's side) with exactly two kept puzzles"
+    ),
+    "rms_pair_difference": "root-mean-square difference between the two 2026 ratings of such a pair",
+    "noise_per_rating": (
+        "rms_pair_difference / sqrt(2): the noise in one rating, if both ratings of a pair carry "
+        "independent errors of the same size"
+    ),
+}
 
-    Prints the size of every split before and after the filters, and saves
-    that table and the rating histograms under ``results/``.
+
+def prepare_data(workers: int) -> None:
+    """Build or load the puzzle table, then report on its splits and labels.
+
+    Prints and saves under ``results/``: the size of every split before and
+    after the filters (``data_split_sizes.csv``), the rating histograms
+    (``data_rating_histograms.png`` and ``.pdf``), and how noisy the rating
+    labels are (``data_label_noise.csv``: the RD limit ``max_rd``, then one
+    row per quantity of ``label_noise_diagnostics``, each with its value and
+    the meaning given in ``LABEL_NOISE_MEANINGS``).
 
     Args:
         workers: Processes to use if the split table has to be built.
@@ -557,7 +587,18 @@ def prepare_data(workers: int) -> None:
     summary.to_csv(RESULTS_DIR / "data_split_sizes.csv")
     figure = plot_rating_histograms(puzzles, RESULTS_DIR / "data_rating_histograms.png")
     figure.savefig(RESULTS_DIR / "data_rating_histograms.pdf", facecolor="white")  # vector, paper-size
-    print(f"split sizes and rating histograms -> {RESULTS_DIR}")
+    noise = {"max_rd": MAX_RATING_DEVIATION, **label_noise_diagnostics(puzzles, MAX_RATING_DEVIATION)}
+    values = [round(value, 1) if isinstance(value, float) else value for value in noise.values()]
+    table = pd.DataFrame(
+        {
+            "quantity": list(noise),
+            "value": pd.Series(values, dtype=object),  # object dtype keeps the counts integers
+            "meaning": [LABEL_NOISE_MEANINGS[name] for name in noise],
+        }
+    )
+    print(table[["quantity", "value"]].to_string(index=False))
+    table.to_csv(RESULTS_DIR / "data_label_noise.csv", index=False)
+    print(f"split sizes, rating histograms and label noise -> {RESULTS_DIR}")
 
 
 def describe_puzzle(puzzle_id: str, variant: str) -> None:
@@ -568,7 +609,8 @@ def describe_puzzle(puzzle_id: str, variant: str) -> None:
 
     Args:
         puzzle_id: A Lichess puzzle ID, e.g. ``"00sHx"``.
-        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"`` (G2 is shown
+            with its default Forcing branches; ``--branches`` is not used here).
     """
     import chess  # local imports: tactigraph.graphs loads torch (slow)
 
@@ -831,7 +873,7 @@ def load_graph_samples(
     """Load the cached graphs of the training sample and validation subsample.
 
     Args:
-        variant: Graph variant, ``"g0"`` or ``"g1"``.
+        variant: Graph variant, ``"g0"``, ``"g1"`` or ``"g2"``.
         workers: Processes for building the graphs if a cache is missing.
         ablation: ``None``, or an ``--ablation`` value for an ablated variant.
         branches: G2's branch policy.
@@ -840,9 +882,10 @@ def load_graph_samples(
             memory-mapping); ``None`` for the defaults.
 
     Returns:
-        ``(train_graphs, val_graphs, ratings)``: two ``PuzzleGraphs``
-        datasets and the training ratings (NumPy array), which set the
-        model's target mean and scale.
+        ``(train_graphs, val_graphs, ratings)``: two ``PuzzleGraphs`` or
+        ``PuzzleGraphParts`` datasets (the latter for caches saved in parts)
+        and the training ratings (NumPy array), which set the model's target
+        mean and scale.
     """
     from tactigraph.graphs import load_or_build_graphs  # local import: loads torch
 
@@ -908,8 +951,11 @@ def train_gnn(
 
     Args:
         settings: A dict with the keys of ``GNN_SETTINGS``.
-        train_graphs: Training graphs (``PuzzleGraphs``).
-        val_graphs: Validation graphs, used for early stopping.
+        train_graphs: Training graphs: a ``PuzzleGraphs`` or ``PuzzleGraphParts``
+            dataset, possibly wrapped by ``tactigraph.hybrid.WithPositionEmbeddings``
+            or ``WithMoveProbabilities``.
+        val_graphs: Validation graphs (same kind as ``train_graphs``), used for
+            early stopping.
         ratings: Training ratings, for the target mean and s.d.
         seed: Random seed (weight initialization, batch order, dropout).
         checkpoint_path: Where to save the best weights; ``None`` keeps them
@@ -1865,10 +1911,16 @@ def predict_test_sets(
         predictions[split] = {}
 
         def pending(kind: str) -> list:
+            """Runs of this kind still to predict on this split.
+
+            All of them when ``out_dir`` is ``None``, otherwise those with no
+            prediction file yet.
+            """
             names = [name for name in run_names if kinds[name] == kind]
             return [name for name in names if out_dir is None or not (Path(out_dir) / split / f"{name}.csv").exists()]
 
         def keep(name: str, frame: pd.DataFrame, started: float) -> None:
+            """Record one run's predictions on this split (in memory, or as a file) and the time they took."""
             timings.append({"split": split, "run": name, "seconds": round(time.time() - started, 1)})
             if out_dir is None:
                 predictions[split][name] = frame

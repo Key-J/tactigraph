@@ -1,0 +1,8 @@
+quantity,value,meaning
+max_rd,80,rating-deviation limit: a puzzle is kept (its rating is settled) when its RD is at most this
+rms_rd,76.6,root-mean-square rating deviation of the kept puzzles (2026 snapshot)
+n_settled_both,2819936,kept puzzles whose 2025 rating was settled too (2025 RD at most the limit)
+rms_change,67.1,root-mean-square change of those puzzles' ratings from the 2025 to the 2026 snapshot
+n_duplicate_pairs,7864,"pairs of identical puzzles: duplicate sets (same position after the setup move and same solution, seen from the solver's side) with exactly two kept puzzles"
+rms_pair_difference,132.8,root-mean-square difference between the two 2026 ratings of such a pair
+noise_per_rating,93.9,"rms_pair_difference / sqrt(2): the noise in one rating, if both ratings of a pair carry independent errors of the same size"

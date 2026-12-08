@@ -187,6 +187,39 @@ def test_models_with_seeds_on_another_machine_are_flagged():
     assert incomplete_models(["g2_seed0", "g2_seed1"], recorded) == {}  # new model, all seeds here
 
 
+def test_label_noise_counts_only_duplicate_sets_with_two_kept_puzzles():
+    """Hand-computed label noise: RMS(RD), the 2025 -> 2026 change and the duplicate-pair estimate."""
+    from tactigraph.evaluate import label_noise_diagnostics
+
+    nan = float("nan")
+    puzzles = pd.DataFrame(  # rows of one duplicate set are not adjacent, as in the real table
+        {
+            "group": [1, 3, 2, 1, 2, 3, 2, 3, 4, 4, 5, 6],
+            "Rating": [1000, 1200, 1500, 1100, 2500, 1300, 1800, 1400, 900, 950, 2000, 600],
+            "RatingDeviation": [70, 75, 80, 60, 120, 75, 50, 75, 70, 200, 65, 300],
+            "rating_2025": [1000, nan, 1450, 1060, 2400, nan, 1830, nan, 880, nan, nan, nan],
+            "rd_2025": [60, nan, 90, 70, 50, nan, 80, nan, 75, nan, nan, nan],
+        }
+    )
+    noise = label_noise_diagnostics(puzzles, max_rd=80)
+    # Kept (RD <= 80): every row but 4, 9 and 11.
+    assert noise["rms_rd"] == pytest.approx(np.sqrt(np.mean(np.square([70, 75, 80, 60, 75, 50, 75, 70, 65]))))
+    # Settled in both snapshots: rows 0, 3, 6 and 8 (row 2's 2025 RD is 90; row 4 is not kept now).
+    assert noise["n_settled_both"] == 4
+    assert noise["rms_change"] == pytest.approx(np.sqrt((0**2 + 40**2 + 30**2 + 20**2) / 4))
+    # Pairs: set 1 (1000, 1100) and set 2, whose third puzzle is not kept (1500, 1800). Set 3 has
+    # three kept puzzles, set 4 only one, and sets 5 and 6 are single puzzles: none of them counts.
+    assert noise["n_duplicate_pairs"] == 2
+    assert noise["rms_pair_difference"] == pytest.approx(np.sqrt((100**2 + 300**2) / 2))
+    assert noise["noise_per_rating"] == pytest.approx(np.sqrt((100**2 + 300**2) / 4))
+    # load_puzzles returns pyarrow-backed columns: same numbers.
+    assert label_noise_diagnostics(puzzles.convert_dtypes(dtype_backend="pyarrow"), max_rd=80) == pytest.approx(noise)
+    # No pair at all: the count is 0 and the RMS values are undefined.
+    single = label_noise_diagnostics(puzzles[puzzles["group"] >= 4], max_rd=80)
+    assert single["n_duplicate_pairs"] == 0
+    assert np.isnan(single["rms_pair_difference"]) and np.isnan(single["noise_per_rating"])
+
+
 def test_band_figure_uses_given_legend_labels():
     """``labels`` renames models in the legend; unlisted models show their name in capitals."""
     band = pd.DataFrame(

@@ -29,8 +29,11 @@ How the splits are made
     lies inside the 300k one) and the 5k pilot is simply ``n=5_000``.
 ``is_new``, ``group``, ``rating_2025``, ``rd_2025``
     Whether the puzzle is new, its leak group (below), and its 2025 rating and
-    rating deviation (missing for new puzzles), kept for the label-noise
-    diagnostics.
+    rating deviation (missing for new puzzles). Besides keeping duplicates in
+    one split, the leak groups and the 2025 labels feed
+    ``evaluate.label_noise_diagnostics`` (run by ``run.py --data``), which
+    measures how far the ratings of identical puzzles differ and how much
+    ratings changed between the two snapshots.
 
 Two design choices make the splits safe to revise:
 

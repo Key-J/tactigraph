@@ -39,9 +39,7 @@ After the milestone:
   (seed 0), and G2, B3 and G2 + move probabilities at 30k
 - [x] Learning curve, stage 3 (2026-11-19): seeds 1–2 of G1, G2 and G2 + move
   probabilities at 30k, and of G2 + move probabilities at 300k (195.4 ± 0.9);
-  B3 at 30k and 300k, GATv2 and jumping knowledge are with Xinyu and Yuchen
-  (2026-11-18 entry); Xinyu's share and the 100k checkpoints are uploaded,
-  to be scored (2026-11-22)
+  the other final runs were Xinyu's and Yuchen's shares (next two items)
 - [x] Xinyu's share scored (2026-11-22): fine-tuned B3 at 30k and 300k, 3 seeds
   each; G0, G1 and B3 at 100k retrained; every checkpoint on the test-set list
   is now on one machine
@@ -54,8 +52,8 @@ After the milestone:
   --blog-figures`); the blog post, *TactiGraph: What Makes a Chess Puzzle
   Hard?*, will be linked from the README once it is published
 
-Stretch: further graph ablations (mobility, architecture variants: both
-implemented), then a GlickFormer baseline.
+Stretch (closed): the further graph ablations (mobility, architecture
+variants) were run and scored; the GlickFormer baseline was not built.
 
 ## Log
 
@@ -73,6 +71,11 @@ implemented), then a GlickFormer baseline.
 - **Explorations merged:** the `--exp` explorations of the 2026-12-05 entry
   are now on `main` (squashed from a separate exploration branch, with the
   notes reworded). They are opt-in; default runs are unchanged.
+- **Final review:** the label-noise estimate behind the blog's "about 94
+  points per rating" is now computed by `run.py --data`, which writes
+  `results/data_label_noise.csv`; it reproduces the 2026-11-04 entry's
+  7,864 pairs of identical kept puzzles (132.8 points RMS, 93.9 per
+  rating). Docstrings and the README were completed.
 - No reported result, checkpoint or test-set number changed.
 
 ### 2026-12-05: explorations on top of G2 + move probabilities at 30k (validation only)
@@ -669,7 +672,8 @@ max + EMA for G2):
   system reads in what each batch needs and keeps recently used pages in its
   file cache, which the loader workers share. Batches are identical to an
   in-memory load (tested, also through forked workers), so results don't
-  change. README → Graphs has the commands.
+  change. The README describes both options under "Notes on the steps"
+  (item "Caches larger than memory").
 - **Why:** G2's cache at `--train-size 300000` is 15.9 GB, plus 1.5 GB of
   validation graphs, too large to read into memory next to a training run on
   every machine.
@@ -1536,11 +1540,11 @@ report's tables are updated from them (due Tue Nov 10).
     move edges, plus as many reverse edges.
   - **Hop distances.** Among pairs of piece nodes connected at all, 53% of G1
     pairs (32% in G0) are more than 3 hops apart, and 27% more than 4.
-    Following the plan's rule ("4 layers if more than 10% are beyond 3
-    hops"), the first runs use **4 layers**. This is provisional; the tuning
-    can revisit it. On average 10% of G1 piece pairs are not connected at
-    all, typically pieces with no attack or defense relation in any
-    position.
+    Following a rule set before the pilot ("4 layers if more than 10% are
+    beyond 3 hops"), the first runs use **4 layers**. This is provisional;
+    the tuning can revisit it. On average 10% of G1 piece pairs are not
+    connected at all, typically pieces with no attack or defense relation
+    in any position.
 - **Graph caches.** `uv run python run.py --graphs --graph g1` (and `g0`)
   builds the graphs of the 100k training sample and the 30k validation
   subsample and caches them under `cache/graphs/` (gitignored):

@@ -314,6 +314,11 @@ class RelationalTransformerLayer(nn.Module):
             relations, see ``merge_relations``; ``relation_aggr`` is unused).
         extra_edge_dims: Extra edge-feature columns per relation (e.g. the
             move probabilities on ``MOVE_RELATIONS``); not for ``"homogeneous"``.
+
+    Raises:
+        ValueError: If ``hidden`` is not divisible by ``heads``, for an
+            unknown ``relation_aggr`` or ``conv``, or for ``extra_edge_dims``
+            with ``conv="homogeneous"``.
     """
 
     def __init__(
@@ -326,6 +331,7 @@ class RelationalTransformerLayer(nn.Module):
         conv: str = "transformer",
         extra_edge_dims: dict | None = None,
     ):
+        """Build the per-relation convolutions, the shared root weight W0 and the norms."""
         super().__init__()
         extra_edge_dims = extra_edge_dims or {}
         if extra_edge_dims and conv == "homogeneous":
@@ -395,6 +401,7 @@ class GatedSumPool(nn.Module):
     """
 
     def __init__(self, hidden: int):
+        """Build the gate (W_i) and value (W_j) projections."""
         super().__init__()
         self.gate = nn.Linear(hidden, hidden)  # W_i
         self.value = nn.Linear(hidden, hidden)  # W_j
@@ -454,8 +461,9 @@ class TactiGraphGNN(nn.Module):
 
     Raises:
         ValueError: If ``masked_features`` names a group not in
-            ``NODE_FEATURES``, for an unknown ``position_input``, or for move
-            probabilities with ``position_input="maia"`` or ``conv="homogeneous"``.
+            ``NODE_FEATURES``, for an unknown ``position_input``, for move
+            probabilities with ``position_input="maia"`` or ``conv="homogeneous"``,
+            or for ``maia_summary_levels`` without ``move_maia_levels``.
     """
 
     def __init__(
@@ -478,6 +486,7 @@ class TactiGraphGNN(nn.Module):
         move_maia_stats: tuple | None = None,
         maia_summary_levels: int = 0,
     ):
+        """Store the scaling buffers and build the encoder, layers, pools and head."""
         super().__init__()
         if maia_summary_levels and not move_maia_levels:
             raise ValueError("maia_summary_levels needs the move probabilities (move_maia_levels)")

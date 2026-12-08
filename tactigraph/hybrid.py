@@ -1,13 +1,26 @@
-"""Hybrid inputs: frozen Maia-2 position embeddings on the graph's position nodes.
+"""Hybrid inputs from frozen Maia-2: position embeddings and move probabilities.
 
 The graph model (``tactigraph.model.TactiGraphGNN``) summarizes each position
-of a puzzle by pooling its piece nodes. Maia-2 (``tactigraph.maia``), a model
-pretrained on a large corpus of human games, summarizes a position in a
-1024-dimensional vector of its own. This module computes that vector, with
-the pretrained weights frozen, for every position node of every graph,
-including the branch positions of G2, which B3 never sees, and hands it to the
-model as ``data["position"].maia``. ``TactiGraphGNN(position_input=...)`` then
-uses it:
+of a puzzle by pooling its piece nodes. Maia-2 (``tactigraph.maia``) is a
+model pretrained on a large corpus of human games. This module computes two
+inputs from it for the graph model, with the pretrained weights frozen:
+
+* position embeddings on the graph's position nodes
+  (``load_or_build_position_embeddings``, ``WithPositionEmbeddings``;
+  ``run.py --position-input``), described next;
+* move probabilities on the graph's move edges: how likely a player of a
+  given rating is to play each move (``load_or_build_move_probabilities``,
+  ``move_log_probabilities``, ``WithMoveProbabilities``;
+  ``run.py --move-maia``, the input of the G1 and G2 + move probabilities
+  models), plus ``policy_statistics``, statistics of Maia-2's whole move
+  distribution for an exploration (``run.py --exp policy``). See "Move
+  probabilities at several skill levels" below.
+
+Maia-2 summarizes a position in a 1024-dimensional vector of its own. This
+module computes that vector for every position node of every graph,
+including the branch positions of G2, which B3 never sees, and hands it to
+the model as ``data["position"].maia``. ``TactiGraphGNN(position_input=...)``
+then uses it:
 
 * ``"hybrid"``: each position vector is the pooled piece graph plus a learned
   projection of Maia-2's vector;
@@ -613,6 +626,7 @@ class WithPositionEmbeddings(torch.utils.data.Dataset):
     """
 
     def __init__(self, graphs, table: dict):
+        """Check that the dataset and the table hold as many puzzles, and keep both."""
         if len(graphs) != len(table["puzzle_ids"]):
             raise ValueError(f"{len(graphs)} graphs but {len(table['puzzle_ids'])} embedded puzzles")
         self.graphs = graphs
@@ -642,7 +656,8 @@ class WithMoveProbabilities(torch.utils.data.Dataset):
     """A graph dataset whose move edges also carry Maia-2's log-probability of each move.
 
     Item i is graph i of ``graphs`` with ``data[MOVE_EDGE].maia`` and
-    ``data[REV_MOVE_EDGE].maia`` (float32 [moves, levels], the same rows: reverse
+    ``data[REV_MOVE_EDGE].maia`` (float32 [moves, levels], or the wider table
+    of ``move_log_probabilities`` with ``policy``; the same rows: reverse
     edges are the move edges flipped, in the same order) set from ``table``.
     Every item is checked: the puzzle ID must equal ``table["puzzle_ids"][i]``
     and the number of move edges the number of cached moves, otherwise
@@ -662,6 +677,7 @@ class WithMoveProbabilities(torch.utils.data.Dataset):
     """
 
     def __init__(self, graphs, table: dict):
+        """Check that the dataset and the table hold as many puzzles, and keep both (the table as float32)."""
         if len(graphs) != len(table["puzzle_ids"]):
             raise ValueError(f"{len(graphs)} graphs but {len(table['puzzle_ids'])} puzzles with move probabilities")
         self.graphs = graphs

@@ -28,6 +28,7 @@ def _move_table(graphs: list, levels: int = 3, seed: int = 0) -> dict:
 
 
 def _batch(n: int = 5, levels: int = 3):
+    """One batch of ``n`` dummy G2 graphs with random move probabilities, and the graphs themselves."""
     from tactigraph.hybrid import WithMoveProbabilities
 
     graphs = [make_dummy_graph("g2", seed=i) for i in range(n)]
@@ -60,11 +61,15 @@ def test_move_log_probabilities_with_policy_columns():
     from tactigraph.hybrid import MOVE_INDEX, move_log_probabilities
 
     class FakeBackbone(torch.nn.Module):
+        """A stand-in for Maia-2 whose favourite move depends on the skill input."""
+
         def __init__(self):
+            """Create the one trainable weight."""
             super().__init__()
             self.scale = torch.nn.Parameter(torch.ones(()))  # a trainable weight, like Maia-2's
 
         def forward(self, x, skill, _):
+            """Move logits that are zero except move 1's, which is the skill category; no other outputs."""
             logits = torch.zeros(len(x), len(MOVE_INDEX))
             logits[:, 1] = skill.float()  # the favourite depends on the skill input
             return logits * self.scale, None, None
@@ -156,6 +161,7 @@ def test_move_table_cache_keeps_policy_and_levels_apart(tmp_path, monkeypatch):
     calls = []
 
     def fake_build(rows, variant, branch_policy, processes, levels, policy=False):
+        """Stand-in for ``build_move_probabilities``: record the policy flag, return zeros of the right width."""
         calls.append(policy)
         width = len(levels) * 4 + 1 if policy else len(levels)
         return {"log_probs": torch.zeros(3, width), "offsets": torch.tensor([0, 3]), "puzzle_ids": ["a"]}

@@ -26,8 +26,10 @@ the CPU.
 
 **`bias_check.py`: is the models' average offset a property of the trained
 models or of the data?** The trained models rate validation puzzles too low on
-average. The script loads saved checkpoints (G1 and G2 runs at 30k, 100k and
-300k training puzzles, and B3 at 300k) and measures the mean signed error and
+average. The script loads nine saved checkpoints (`GNN_RUNS` and `B3_RUNS` in
+the script: G1 at 300k and 30k training puzzles, seed 0 each, and at 100k
+without weight averaging, seeds 0 and 1; G2 at 300k, seed 0, and at 100k,
+seeds 0–2; B3 at 300k, seed 0) and measures the mean signed error and
 RMSE on the validation subsample and on the first 30,000 training puzzles,
 which every run trained on. The same offset on both means it belongs to the
 trained model. For B3 it also re-estimates the BatchNorm statistics of Maia-2
@@ -36,8 +38,8 @@ with the final weights and scores again. Run
 `checkpoints/`. Six of the nine are in the release's `test_checkpoints.zip`
 (see "Released artifacts" in the main README); the other three
 (`g1-aggrmax-ema-n30k_seed0`, `g1-aggrmax_seed0` and `g1-aggrmax_seed1`) are
-retrained with steps 8 and 9 of the README's reproduction table. The committed
-`results/experiments/bias_check.csv` holds the result. Output: `results/experiments/bias_check.csv` (bias and RMSE per
-run, condition and split). It needs a GPU in practice and takes about ten
-minutes when the G1 and G2 graph caches already exist; building
-missing caches adds several minutes of CPU work.
+retrained with steps 8 and 9 of the README's reproduction table. Output:
+`results/experiments/bias_check.csv` (bias and RMSE per run, condition and
+split; the committed file holds the reported result). It needs a GPU in
+practice and takes about ten minutes when the G1 and G2 graph caches already
+exist; building missing caches adds several minutes of CPU work.
