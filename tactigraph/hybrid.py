@@ -115,6 +115,9 @@ REV_MOVE_EDGE = (PIECE, "rev_move", PIECE)
 MOVE_PROBABILITY_VERSION = 1
 # Skill levels (Elo) at which move_log_probabilities asks Maia-2 about each move.
 SKILL_LEVELS = (1100, 1500, 1900)
+# policy_statistics: the columns per level, and the bound on the margin (the margin of a lone legal move).
+POLICY_STATISTICS = ("entropy", "margin", "log_rank")
+MARGIN_CAP = 20.0
 MOVE_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache" / "maia_moves"
 
 
@@ -338,6 +341,32 @@ def _encode_moves(job: tuple) -> tuple:
 
 
 @torch.no_grad()
+def policy_statistics(log_probs: torch.Tensor, mask: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+    """Statistics of Maia-2's whole move distribution around one move (``POLICY_STATISTICS``).
+
+    Args:
+        log_probs: Float tensor [n, moves], masked log-softmax (``-inf`` off the legal moves).
+        mask: Bool tensor [n, moves], the legal moves.
+        index: Long tensor [n], the move's index (a legal move).
+
+    Returns:
+        Float tensor [n, 3]: the distribution's entropy (nats); the move's
+        log-probability minus the highest log-probability of any other legal
+        move (positive when the move is the favourite), clamped to
+        [-``MARGIN_CAP``, ``MARGIN_CAP``] (``MARGIN_CAP`` exactly when it is the
+        only legal move); and log(1 + the number of legal moves more likely
+        than it).
+    """
+    probs = log_probs.exp()
+    entropy = -torch.where(mask, probs * log_probs, torch.zeros_like(probs)).sum(1)
+    own = log_probs.gather(1, index.unsqueeze(1)).squeeze(1)
+    others = log_probs.scatter(1, index.unsqueeze(1), float("-inf")).max(1).values
+    margin = (own - others).clamp(-MARGIN_CAP, MARGIN_CAP)
+    rank = ((log_probs > own.unsqueeze(1)) & mask).sum(1).float()
+    return torch.stack([entropy, margin, torch.log1p(rank)], dim=1)
+
+
+@torch.no_grad()
 def move_log_probabilities(
     backbone: torch.nn.Module,
     boards: np.ndarray,
@@ -346,6 +375,7 @@ def move_log_probabilities(
     device: str,
     levels: tuple = SKILL_LEVELS,
     batch_size: int = EMBED_BATCH,
+    policy: bool = False,
 ) -> torch.Tensor:
     """Maia-2's log-probability of each move among the legal moves, at each skill level.
 
@@ -357,9 +387,13 @@ def move_log_probabilities(
         device: Where the backbone runs.
         levels: Skill levels (Elo); both of Maia-2's skill inputs take each.
         batch_size: Positions per forward pass.
+        policy: Also return ``policy_statistics`` at each level and the log of
+            the number of legal moves (an exploration, ``run.py --exp policy``).
 
     Returns:
-        Float tensor [n, len(levels)] on the CPU (natural log, <= 0).
+        Float tensor [n, len(levels)] on the CPU (natural log, <= 0); with
+        ``policy``, [n, 4 * len(levels) + 1]: the log-probabilities, then the
+        three statistics of each level in level order, then log(legal moves).
     """
     categories = [map_to_category(level, ELO_DICT) for level in levels]
     out = []
@@ -370,13 +404,19 @@ def move_log_probabilities(
         rows = torch.repeat_interleave(torch.arange(len(x)), torch.tensor([len(l) for l in legal[start : start + batch_size]]))
         cols = torch.tensor([i for l in legal[start : start + batch_size] for i in l], dtype=torch.long)
         mask[rows.to(device), cols.to(device)] = True
-        columns = []
+        columns, statistics = [], []
         for category in categories:
             skill = torch.full((len(x),), category, dtype=torch.long, device=device)
             logits, _, _ = backbone(x, skill, skill)
             log_probs = logits.float().masked_fill(~mask, float("-inf")).log_softmax(-1)
             columns.append(log_probs.gather(1, index.unsqueeze(1)).squeeze(1))
-        out.append(torch.stack(columns, dim=1).cpu())
+            if policy:
+                statistics.append(policy_statistics(log_probs, mask, index))
+        block = torch.stack(columns, dim=1)
+        if policy:
+            legal_count = mask.sum(1, keepdim=True).float().log()
+            block = torch.cat([block, *statistics, legal_count], dim=1)
+        out.append(block.cpu())
     return torch.cat(out)
 
 
@@ -387,6 +427,7 @@ def build_move_probabilities(
     processes: int = 12,
     levels: tuple = SKILL_LEVELS,
     device: str | None = None,
+    policy: bool = False,
 ) -> dict:
     """Maia-2's log-probability of every move of a sample's graphs at each skill level.
 
@@ -398,12 +439,15 @@ def build_move_probabilities(
         processes: Worker processes for encoding.
         levels: Skill levels (Elo).
         device: Where the backbone runs (default: CUDA if available).
+        policy: Also keep ``policy_statistics`` (see ``move_log_probabilities``).
 
     Returns:
-        Dict with ``log_probs`` (float32 [total moves, len(levels)]),
+        Dict with ``log_probs`` (float32 [total moves, len(levels)], or the
+        wider table of ``move_log_probabilities`` with ``policy``),
         ``offsets`` (puzzle i owns rows ``offsets[i]`` to ``offsets[i + 1]``,
         in move-edge order), ``puzzle_ids``, ``levels``, ``variant``,
-        ``branch_policy`` and ``version``.
+        ``branch_policy``, ``version`` and ``policy`` (whether the policy
+        statistics are included).
     """
     if variant not in GRAPH_VARIANTS or branch_policy not in BRANCH_POLICIES:
         raise ValueError(f"unknown variant {variant!r} or branch policy {branch_policy!r}")
@@ -419,7 +463,7 @@ def build_move_probabilities(
             total=len(jobs),
             desc="Maia-2 move probabilities",
         ):
-            pieces.append(move_log_probabilities(backbone, boards, move_index, legal, device, levels))
+            pieces.append(move_log_probabilities(backbone, boards, move_index, legal, device, levels, policy=policy))
             counts.extend(chunk_counts)
     del backbone
     if device == "cuda":
@@ -434,6 +478,7 @@ def build_move_probabilities(
         "variant": variant,
         "branch_policy": branch_policy,
         "version": MOVE_PROBABILITY_VERSION,
+        "policy": policy,
     }
 
 
@@ -445,6 +490,7 @@ def load_or_build_move_probabilities(
     processes: int = 12,
     levels: tuple = SKILL_LEVELS,
     cache_dir=MOVE_CACHE_DIR,
+    policy: bool = False,
 ) -> dict:
     """Load a sample's cached move log-probabilities, building and caching them if missing.
 
@@ -459,28 +505,37 @@ def load_or_build_move_probabilities(
         processes: Worker processes when building.
         levels: Skill levels (Elo).
         cache_dir: Root cache folder.
+        policy: Also keep ``policy_statistics`` (a separate cache, ``_policy``).
 
     Returns:
         The dict of ``build_move_probabilities``.
 
     Raises:
-        RuntimeError: If a cached file belongs to other puzzles or another order.
+        RuntimeError: If a cached file belongs to other puzzles or another order,
+            or if a cached or newly built table does not have the expected
+            number of columns (``len(levels)``, or
+            ``len(levels) * (1 + len(POLICY_STATISTICS)) + 1`` with ``policy``).
     """
     folder = (
         Path(cache_dir)
         / f"{LABEL_REVISION[:12]}_split{SPLIT_VERSION}_builder{BUILDER_VERSION}_maia{MOVE_PROBABILITY_VERSION}"
-        f"_levels{'-'.join(str(level) for level in levels)}"
+        f"_levels{'-'.join(str(level) for level in levels)}{'_policy' if policy else ''}"
     )
-    policy = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
-    path = folder / f"{variant}{policy}_{split}_{len(rows)}.pt"
+    suffix = f"_{branch_policy}" if variant == "g2" and branch_policy != "forcing" else ""
+    path = folder / f"{variant}{suffix}_{split}_{len(rows)}.pt"
     puzzle_ids = rows["PuzzleId"].astype(str).tolist()
+    width = len(levels) * (1 + len(POLICY_STATISTICS)) + 1 if policy else len(levels)
     if path.exists():
         table = torch.load(path, weights_only=False)
         if table["puzzle_ids"] != puzzle_ids:
             raise RuntimeError(f"{path} holds other puzzles or another order; delete it to rebuild")
+        if table["log_probs"].size(1) != width:
+            raise RuntimeError(f"{path} has {table['log_probs'].size(1)} columns, expected {width}; delete it to rebuild")
         return table
     start = time.perf_counter()
-    table = build_move_probabilities(rows, variant, branch_policy, processes, levels)
+    table = build_move_probabilities(rows, variant, branch_policy, processes, levels, policy=policy)
+    if table["log_probs"].size(1) != width:
+        raise RuntimeError(f"built {table['log_probs'].size(1)} columns, expected {width}")
     path.parent.mkdir(parents=True, exist_ok=True)
     unfinished = path.with_suffix(".pt.unfinished")
     torch.save(table, unfinished)

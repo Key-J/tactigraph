@@ -320,6 +320,12 @@ Times are for one run unless stated otherwise.
   `--position-input hybrid` adds a projection of Maia-2's embedding of each
   position to the pooled position vector, and `--position-input maia` uses
   the projection alone (no message passing; the control).
+- **Explorations** (`--exp`, with `--move-maia`): four one-change variants of
+  G2 + move probabilities at 30k (`policy`, `summary`, `elo2300`, `lr3e-4`;
+  `EXPERIMENTS` in `run.py`; unrelated to the `experiments/` folder of step
+  14), run after the test step on validation only.
+  They are not part of the reported results; PROGRESS.md (2026-12-05)
+  records them.
 - **Training-set size** (`--train-size N`): the first N puzzles of a fixed
   shuffle of the training split, so the 30k sample lies inside the 100k one,
   which lies inside the 300k one; searches stay on the 100k sample.

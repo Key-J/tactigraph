@@ -99,6 +99,17 @@ ARCH_VARIANTS = {
     "jk": {"jumping_knowledge": True},
     "homogeneous": {"conv": "homogeneous"},  # one attention over all relations (relation type as an edge feature)
 }
+# Explorations on top of G2 + move probabilities (--exp; run after the test
+# step, validation only; results in PROGRESS.md, 2026-12-05). Each is one change: settings laid
+# over the run's settings, and/or how the Maia-2 move table is built. Run names
+# get -x<name> after -maiamoves.
+EXPERIMENTS = {
+    "lr3e-4": {"settings": {"lr": 3e-4}},
+    "summary": {"settings": {"maia_summary": True}},  # puzzle-level summary of the move probabilities
+    "policy": {"policy": True},  # entropy, margin and rank of each move in Maia-2's distribution
+    "elo2300": {"levels": (1100, 1500, 1900, 2300)},  # one more skill level, Maia-2's top bucket
+}
+
 # Decay of the weight average that --ema keeps (tactigraph.train.WeightAverage):
 # about the last 1,000 optimizer steps, 1.3 epochs of the 100k sample at batch size 128.
 EMA_DECAY = 0.999
@@ -365,6 +376,11 @@ def parse_args(argv=None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--exp",
+        choices=tuple(EXPERIMENTS),
+        help="with --model gnn --move-maia: one exploration of EXPERIMENTS (validation only); run names get -x<name>",
+    )
+    parser.add_argument(
         "--predict-test",
         action="store_true",
         help=(
@@ -462,6 +478,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         parser.error("--move-maia applies to training runs of --model gnn (not to --tune)")
     if args.move_maia and (args.position_input == "maia" or args.arch == "homogeneous"):
         parser.error("--move-maia needs piece message passing with per-relation convolutions")
+    if args.exp and not (args.model == "gnn" and args.move_maia and not args.tune):
+        parser.error("--exp applies to training runs of --model gnn with --move-maia")
     if args.ablation and args.position_input == "maia":
         parser.error("--ablation changes the piece graph, which --position-input maia does not use")
     return args
@@ -481,6 +499,9 @@ def get_run_name(args: argparse.Namespace) -> str:
         ``b2_seed0``). ``--ema`` adds ``-ema`` (``g1-ema_seed0``,
         ``b3-ema_seed0``), and a ``--train-size`` other than ``TRAIN_SAMPLE``
         adds it last (``g1-aggrmax-ema-n300k_seed0``, ``b2-n30k_seed0``).
+        ``--move-maia`` adds ``-maiamoves`` after the graph, and ``--exp``
+        adds ``-x<name>`` right after it
+        (``g2-maiamoves-xpolicy-aggrmax-ema-n30k_seed0``).
     """
     if args.model == "gnn":
         prefix = args.graph
@@ -490,6 +511,8 @@ def get_run_name(args: argparse.Namespace) -> str:
             prefix += f"-{POSITION_INPUT_NAMES[args.position_input]}"
         if args.move_maia:
             prefix += "-maiamoves"
+        if getattr(args, "exp", None):
+            prefix += f"-x{args.exp}"
         if args.ablation:
             prefix += f"-{args.ablation}"
         if args.arch:
@@ -871,6 +894,7 @@ def build_gnn(
         position_input=settings.get("position_input", "graph"),
         move_maia_levels=settings.get("move_maia_levels", 0),
         move_maia_stats=move_maia_stats,
+        maia_summary_levels=len(settings.get("move_maia_elo", ())) if settings.get("maia_summary") else 0,
         target_mean=target_mean,
         target_sd=target_sd,
         feature_stats=feature_stats,
@@ -964,9 +988,20 @@ def run_gnn(args: argparse.Namespace, run_name: str) -> pd.DataFrame:
     if args.move_maia:
         from tactigraph.hybrid import SKILL_LEVELS
 
-        settings = {**settings, "move_maia_levels": len(SKILL_LEVELS), "move_maia_elo": list(SKILL_LEVELS)}
-        source += " + --move-maia"
-        move_tables = maia_move_tables(args)
+        experiment = EXPERIMENTS.get(getattr(args, "exp", None) or "", {})
+        levels = tuple(experiment.get("levels", SKILL_LEVELS))
+        policy = bool(experiment.get("policy", False))
+        # the default runs call it exactly as before the explorations existed
+        default = levels == tuple(SKILL_LEVELS) and not policy
+        move_tables = maia_move_tables(args) if default else maia_move_tables(args, levels, policy)
+        settings = {
+            **settings,
+            "move_maia_levels": int(move_tables[0]["log_probs"].size(1)),  # columns: log-probs (+ policy statistics)
+            "move_maia_elo": list(levels),
+            **({"move_maia_policy": True} if policy else {}),  # default runs keep their settings.json unchanged
+            **experiment.get("settings", {}),
+        }
+        source += " + --move-maia" + (f" + --exp {args.exp}" if getattr(args, "exp", None) else "")
         train_log_probs = move_tables[0]["log_probs"].float()
         move_stats = (train_log_probs.mean(0), train_log_probs.std(0))
     print(f"{run_name}: settings {source}: {settings}", flush=True)
@@ -1022,26 +1057,31 @@ def maia_embedding_tables(args: argparse.Namespace) -> tuple:
     )
 
 
-def maia_move_tables(args: argparse.Namespace) -> tuple:
+def maia_move_tables(args: argparse.Namespace, levels: tuple | None = None, policy: bool = False) -> tuple:
     """Maia-2's log-probability of every move edge's move, for the training sample and the validation subsample.
 
     Computed once per sample (``tactigraph.hybrid.load_or_build_move_probabilities``,
-    cached under ``cache/maia_moves/``) at the skill levels of
-    ``tactigraph.hybrid.SKILL_LEVELS``, for the graph variant and branch
-    policy of the run.
+    cached under ``cache/maia_moves/``) at ``levels`` (default
+    ``tactigraph.hybrid.SKILL_LEVELS``), with the policy statistics when
+    ``policy``, for the graph variant and branch policy of the run.
 
     Args:
         args: Options from ``parse_args`` (``graph``, ``branches``,
             ``train_size``, ``workers``).
+        levels: Skill levels (default ``tactigraph.hybrid.SKILL_LEVELS``).
+        policy: Also keep Maia-2's policy statistics (``--exp policy``).
 
     Returns:
         ``(train_table, val_table)``.
     """
-    from tactigraph.hybrid import load_or_build_move_probabilities
+    from tactigraph.hybrid import SKILL_LEVELS, load_or_build_move_probabilities
 
+    levels = SKILL_LEVELS if levels is None else tuple(levels)
     train, val = load_samples(args.workers, args.train_size)
     return tuple(
-        load_or_build_move_probabilities(rows, split, args.graph, args.branches, processes=args.workers)
+        load_or_build_move_probabilities(
+            rows, split, args.graph, args.branches, processes=args.workers, levels=levels, policy=policy
+        )
         for rows, split in ((train, "train"), (val, "val"))
     )
 

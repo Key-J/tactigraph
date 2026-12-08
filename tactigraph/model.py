@@ -95,6 +95,7 @@ from tactigraph.graphs import (
     MEMBERSHIP_EDGE,
     NODE_DIM,
     NODE_FEATURES,
+    MOVE_TYPES,
     NODE_SLICES,
     PIECE,
     POSITION,
@@ -185,6 +186,66 @@ def merge_relations(edge_index_dict: dict, edge_attr_dict: dict) -> tuple:
 
 # The relations that carry Maia-2's move probabilities (move_maia_levels).
 MOVE_RELATIONS = ((PIECE, "move", PIECE), (PIECE, "rev_move", PIECE))
+MOVE_EDGE = MOVE_RELATIONS[0]
+
+# Puzzle-level summary of the move probabilities (maia_summary, an exploration):
+# per skill level, the solver's main-line surprise (-log p: sum, mean, max), the
+# opponent's mean surprise, the most likely and the total probability of the
+# selected wrong alternatives, and that maximum minus the probability of the
+# least likely solution move; then log(1 + count) of solution moves and of alternatives.
+SUMMARY_PER_LEVEL = 7
+SUMMARY_SHARED = 2
+
+
+def maia_summary_features(batch, levels: int) -> torch.Tensor:
+    """Puzzle-level statistics of Maia-2's move probabilities (``SUMMARY_PER_LEVEL`` per level).
+
+    Uses the raw move-type one-hot of the move edges (solution, opponent,
+    alternative, reply) and the first ``levels`` columns of
+    ``batch[MOVE_EDGE].maia`` (the log-probabilities). Groups without moves
+    (e.g. no alternatives) give 0, which for the probability columns means
+    "nothing tempting". The opponent's moves include the setup move.
+
+    Args:
+        batch: A batch of graphs carrying move probabilities.
+        levels: Number of log-probability columns (skill levels).
+
+    Returns:
+        Float tensor [num_graphs, levels * SUMMARY_PER_LEVEL + SUMMARY_SHARED]:
+        the seven statistics in the order listed above, each as ``levels``
+        consecutive columns (one per skill level), then the two counts.
+    """
+    edge_index = batch[MOVE_EDGE].edge_index
+    kind = batch[MOVE_EDGE].edge_attr[:, : len(MOVE_TYPES)].argmax(1)  # index into MOVE_TYPES
+    log_p = batch[MOVE_EDGE].maia[:, :levels].float()
+    graph = batch[PIECE].batch[edge_index[0]]
+    n = batch.num_graphs
+
+    def pool(mask, values, reduce):
+        """Reduce the rows of ``values`` selected by ``mask`` per graph (0 for a graph with none)."""
+        return scatter(values[mask], graph[mask], dim=0, dim_size=n, reduce=reduce)
+
+    solution, opponent, alternative = (
+        kind == MOVE_TYPES.index(name) for name in ("solution", "opponent", "alternative")
+    )
+    # Cap the surprise at 30 nats (p < 1e-13): such near-impossible moves count
+    # alike, so a single one cannot dominate the sum and the maximum.
+    surprise = (-log_p).clamp(max=30.0)
+    probability = log_p.exp()
+    least_likely_solution = (-pool(solution, surprise, "max")).exp()
+    most_tempting = pool(alternative, probability, "max")
+    per_level = [
+        pool(solution, surprise, "sum"),
+        pool(solution, surprise, "mean"),
+        pool(solution, surprise, "max"),
+        pool(opponent, surprise, "mean"),
+        most_tempting,
+        pool(alternative, probability, "sum"),
+        most_tempting - least_likely_solution,
+    ]
+    ones = torch.ones(len(kind), 1, device=log_p.device)
+    shared = [torch.log1p(pool(solution, ones, "sum")), torch.log1p(pool(alternative, ones, "sum"))]
+    return torch.cat(per_level + shared, dim=1)
 
 
 # How the position vectors are made (TactiGraphGNN's position_input).
@@ -386,6 +447,10 @@ class TactiGraphGNN(nn.Module):
         move_maia_stats: ``(mean, std)`` tensors [move_maia_levels] of the
             training log-probabilities, for standardization; ``None`` when the
             weights come from a checkpoint (which holds them).
+        maia_summary_levels: If positive (an exploration), add a small MLP on
+            ``maia_summary_features`` over that many log-probability columns,
+            whose output is added to the standardized prediction; its last
+            layer starts at zero, so training starts from the plain model.
 
     Raises:
         ValueError: If ``masked_features`` names a group not in
@@ -411,8 +476,11 @@ class TactiGraphGNN(nn.Module):
         position_dim: int = MAIA_EMBEDDING_DIM,
         move_maia_levels: int = 0,
         move_maia_stats: tuple | None = None,
+        maia_summary_levels: int = 0,
     ):
         super().__init__()
+        if maia_summary_levels and not move_maia_levels:
+            raise ValueError("maia_summary_levels needs the move probabilities (move_maia_levels)")
         if move_maia_levels and (position_input == "maia" or conv == "homogeneous"):
             raise ValueError("move probabilities need piece message passing with per-relation convolutions")
         self.move_maia_levels = move_maia_levels
@@ -470,6 +538,19 @@ class TactiGraphGNN(nn.Module):
         self.main_pool = GatedSumPool(hidden)  # main-line positions -> graph vector
         self.branch_pool = GatedSumPool(hidden)  # branch positions -> graph vector
         self.head = nn.Sequential(nn.Linear(2 * hidden, hidden), nn.ReLU(), nn.Dropout(dropout), nn.Linear(hidden, 1))
+        self.maia_summary_levels = maia_summary_levels
+        self.summary = None
+        if maia_summary_levels:
+            width = maia_summary_levels * SUMMARY_PER_LEVEL + SUMMARY_SHARED
+            self.summary = nn.Sequential(
+                nn.BatchNorm1d(width, affine=False),  # standardizes the summary with running statistics
+                nn.Linear(width, hidden // 2),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden // 2, 1),
+            )
+            nn.init.zeros_(self.summary[-1].weight)
+            nn.init.zeros_(self.summary[-1].bias)
 
     def forward(self, batch) -> torch.Tensor:
         """Predict the ratings of a batch of graphs.
@@ -496,6 +577,15 @@ class TactiGraphGNN(nn.Module):
         main = self.main_pool(positions[~is_branch], graph[~is_branch], num_graphs)
         branch = self.branch_pool(positions[is_branch], graph[is_branch], num_graphs)  # zero without branches
         standardized = self.head(torch.cat([main, branch], dim=1)).squeeze(1)
+        if self.summary is not None:
+            features = maia_summary_features(batch, self.maia_summary_levels)
+            norm = self.summary[0]
+            single = self.training and features.size(0) < 2  # BatchNorm cannot train on one graph: use its running statistics
+            if single:
+                norm.eval()
+            standardized = standardized + self.summary(features).squeeze(1)
+            if single:
+                norm.train()
         return self.target_mean + self.target_sd * standardized
 
     def _pooled_pieces(self, batch, num_positions: int) -> torch.Tensor:

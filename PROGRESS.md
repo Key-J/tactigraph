@@ -70,7 +70,44 @@ implemented), then a GlickFormer baseline.
   account once the repository is public.
 - **Wording:** machine details and references to internal documents were
   reworded in the docs and code comments.
-- No result, model or number changed.
+- **Explorations merged:** the `--exp` explorations of the 2026-12-05 entry
+  are now on `main` (squashed from a separate exploration branch, with the
+  notes reworded). They are opt-in; default runs are unchanged.
+- No reported result, checkpoint or test-set number changed.
+
+### 2026-12-05: explorations on top of G2 + move probabilities at 30k (validation only)
+
+Run after the test sets were scored: nothing here touches them, the
+pre-registered claims or `TEST_MODELS`, and none of these runs will be added to
+the test step. `run.py --exp <name>` makes one change to the control
+`--model gnn --graph g2 --arch aggrmax --ema --move-maia --train-size 30000`;
+run names get `-x<name>` after `-maiamoves`. All 11 runs ran on one GPU.
+
+| `--exp` | the one change | val RMSE (seeds 0 / 1 / 2) | mean ± s.d. | vs. control mean |
+|---|---|---|---|---|
+| (control) | none | 231.88 / 229.78 / 230.06 | 230.57 ± 1.14 | |
+| `policy` | each move edge also gets, per skill level, the entropy of Maia-2's distribution over the legal moves, the log-ratio to the best other legal move (capped at 20) and the log of the move's rank, plus the log legal-move count (13 columns instead of 3) | 227.63 / 227.67 / 225.86 | **227.05 ± 1.03** | **−3.5** |
+| `summary` | a puzzle-level summary of the move probabilities (solver surprise sum, mean and max, the opponent's mean surprise, the alternatives' max and total probability, the temptation gap, counts) through a zero-initialized MLP head added to the prediction | 229.65 / 231.80 / 229.99 | 230.48 ± 1.16 | −0.1 |
+| `elo2300` | a fourth skill level, 2300 (Maia-2's top bucket, ≥ 2000) | 230.42 / – / – | | −0.2 |
+| `lr3e-4` | learning rate 3e-4 instead of 1e-3 | 236.67 / – / – | | +6.1 |
+
+- **`policy` helps at 30k:** every seed beats every control seed. `summary`
+  looked 2.2 better on seed 0 and is noise on three seeds.
+- **Comparisons stay inside this batch:** the control's three seeds in this batch
+  average 230.57, against 230.1 ± 0.2 for the same command on 11-19.
+- **Bug found on the way:** inserting `policy_statistics` dropped the
+  `@torch.no_grad()` of `move_log_probabilities`, so building the move table
+  kept Maia-2's autograd graph and ran out of GPU memory. Restored, with
+  a regression test in `tests/test_explore.py`.
+- **Next:** `policy` vs. the control at 100k, seed 0 each, on one GPU. Maia-2's
+  gain over G2 shrinks with data (27.1 points at 30k, 17.6 at 300k), so the
+  30k gain may not carry over.
+- **Where things are:** code in `run.py` (`EXPERIMENTS`, `--exp`),
+  `tactigraph/hybrid.py` (`policy_statistics`; policy tables get their own
+  cache folder) and `tactigraph/model.py` (`maia_summary_features`, the
+  summary head); default runs are unchanged. The runs' predictions, logs
+  and checkpoints are not in `results/` or the release; the numbers above are
+  as recorded.
 
 ### 2026-12-04: held-out test sets scored once; demo, experiments, blog figures
 
